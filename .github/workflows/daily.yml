@@ -78,11 +78,18 @@ jobs:
             echo "前の日 $P は出ていない（初回など）"
           fi
 
+      - name: 便名の路線表（VRS standing-data・CC0）を取る ── 受信機に届かなかった出発・到着を、跡と合うときだけ埋める
+        run: |
+          mkdir -p vrs
+          curl -sSfL --retry 3 https://github.com/vradarserver/standing-data/archive/refs/heads/main.tar.gz \
+            | tar -xz -C vrs --wildcards '*/routes/schema-01/*'
+          ls -d vrs/*/routes/schema-01
+
       - name: 小さな JSON に直す
         run: |
           D="${{ steps.d.outputs.day }}" P="${{ steps.d.outputs.prev }}"
-          ARGS=""
-          [ -d "site/$P/tracks" ] && ARGS="--prev site/$P"
+          ARGS="--routes $(ls -d vrs/*/routes/schema-01)"
+          [ -d "site/$P/tracks" ] && ARGS="$ARGS --prev site/$P"
           node convert.mjs --traces work/traces --day "$D" --out "site/$D" $ARGS
           rm -rf work
           node -e '

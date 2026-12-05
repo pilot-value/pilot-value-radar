@@ -34,3 +34,9 @@ Flight data: **adsb.lol**, made available under the
 The files in this repository are a derived database and are published under the same licence (see `LICENSE`).
 
 Airport positions: [mwgg/Airports](https://github.com/mwgg/Airports) (MIT).
+
+Where receivers did not hear a flight take off or land, the airport is taken from the flight number's route in
+[VRS standing data](https://github.com/vradarserver/standing-data) (CC0), but only when the recorded track
+runs along the great circle between the two airports in that direction. Those airports carry a flag (`e`: 1 = departure, 2 = arrival)
+and the page says they come from the route, not from the record.
+When a recorded airport is within 20 km of the route's airport (for example a closed airport in the same city), the route's airport is used.

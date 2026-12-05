@@ -19,6 +19,10 @@
      node convert.mjs --traces <traces のフォルダ> --day 2026-12-04 --codes <pay-radar-airlines.json> --airports <pv-airport-geo.js> --out <出力> [--prev <前の日の出力>]
      （--codes と --airports は URL でもよい）
      --prev を渡すと、日付をまたいで飛んでいた便（UTC の0時より前に出発）を前の日の跡とつなぎ、出発地と跡の頭を入れる
+     --routes に VRS standing-data（CC0）の routes/schema-01 のフォルダを渡すと、受信機の届かない所で出発・到着が聞こえなかった便を、
+       便名の路線表で埋める。★跡が2つの空港を結ぶ大圏の近くを、その向きに飛んでいる便だけ（合わない・候補が2つ以上なら埋めない）。
+       埋めた側には印（e の 1＝出発・2＝到着）を付け、ページは「便名の登録から」と書く（記録と言わない）。
+       記録の空港が路線表の空港から20km以内（同じ街の古い空港など）なら、路線表の空港にそろえる
    ═══════════════════════════════════════════════════════════════ */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +30,7 @@ import zlib from 'node:zlib';
 import vm from 'node:vm';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
-const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev');
+const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev'), ROUTES = arg('--routes');
 const CODES = arg('--codes', 'https://pilot-value.com/pay-radar-airlines.json');
 const AIRPORTS = arg('--airports', 'https://pilot-value.com/pv-airport-geo.js');
 if (!TRACES || !/^\d{4}-\d{2}-\d{2}$/.test(DAY || '')) { console.error('使い方: --traces <dir> --day YYYY-MM-DD'); process.exit(2); }
@@ -41,13 +45,14 @@ const KEEP = new Set([...Object.keys(codes.pay), ...Object.keys(codes.other)]);
 /* ---- 空港（IATA の付いた空港だけ・1度ごとの升目で引く） */
 const ctx = { window: {} }; vm.createContext(ctx); vm.runInContext(await load(AIRPORTS), ctx);
 const G = ctx.window.PV_AIRPORT_GEO;
-const grid = new Map();
+const grid = new Map(), byIcao = new Map();
 {
   /* pv-airport-geo.js は関数だけを出すので、中の表の「IATA|ICAO|緯度×100|経度×100|」を全部拾ってから関数で引く。
      ★空港名に「'」が入っている（Martha's Vineyard など）ので、文字列の引用符で切り出さない（2026-12-05 に約300空港しか読めなかった） */
   const src = await load(AIRPORTS);
   for (const c of src.matchAll(/(?:^|[;'"])([A-Z]{3})\|([A-Z0-9]{0,4})\|-?\d+\|-?\d+\|/g)) {
     const a = G(c[1]); if (!a) continue;
+    if (c[2] && !byIcao.has(c[2])) byIcao.set(c[2], a);
     const k = Math.floor(a.lat) + ',' + Math.floor(a.lon);
     if (!grid.has(k)) grid.set(k, []);
     if (!grid.get(k).includes(a)) grid.get(k).push(a);
@@ -129,6 +134,7 @@ function walk(dir) {
       if (!m || !KEEP.has(m[1])) continue;
       const pts = L.pts;
       if (pts.length < 8 || pts[pts.length - 1][0] - pts[0][0] < 300) continue;
+      if (!pts.some((q) => q[3] !== null && q[3] >= 1500)) continue;          // 空に上がっていない（駐機・地上走行だけ）は出さない
       const f0 = pts[0], f1 = pts[pts.length - 1];
       const o = (f0[3] !== null && f0[3] < 5000) ? airportNear(f0[1], f0[2]) : null;
       const d = (f1[3] !== null && f1[3] < 5000) ? airportNear(f1[1], f1[2]) : null;
@@ -169,10 +175,67 @@ if (PREV && fs.existsSync(path.join(PREV, 'tracks'))) {
     });
     if (!L) continue;
     f.o = L[1] || null;
+    if (f.o && (L[4] & 1)) f.e = (f.e || 0) | 1;
     f.p = L[3].map(([t, la, lo, al]) => [t - 86400, la, lo, al]).filter((q) => q[0] < a[0]).concat(f.p);
     stitched++;
   }
   console.log('日付をまたいでつないだ便', stitched);
+}
+
+/* ---- 聞こえなかった出発・到着を、便名の路線表（VRS standing-data・CC0）で埋める
+   跡の点が全部、2つの空港を結ぶ大圏から（距離の15%・最低100km）以内にあり、A から B の向きへ進んでいる便だけ。
+   すでに分かっている側と食い違う候補は使わない。合う候補がちょうど1つのときだけ埋める */
+let filledO = 0, filledD = 0;
+if (ROUTES && fs.existsSync(ROUTES)) {
+  const route = new Map();
+  for (const code of KEEP) {
+    const f = path.join(ROUTES, code[0], code + '-all.csv');
+    if (!fs.existsSync(f)) continue;
+    for (const line of fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).slice(1)) {
+      const c = line.split(','); if (c.length < 5 || !c[0] || !c[4]) continue;
+      route.set(c[0], c[4].split('-'));
+    }
+  }
+  console.log('路線表の便名', route.size);
+  const V = (la, lo) => [Math.cos(la * RAD) * Math.cos(lo * RAD), Math.cos(la * RAD) * Math.sin(lo * RAD), Math.sin(la * RAD)];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  function fits(p, A, B) {
+    const a = V(A.lat, A.lon), b = V(B.lat, B.lon), ab = Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+    if (ab * 6371 < 50) return false;
+    let n = cross(a, b); const nl = Math.hypot(...n); n = n.map((x) => x / nl);
+    const tol = Math.max(100, 0.15 * ab * 6371) / 6371;
+    const s = [];
+    for (const q of p) {
+      const v = V(q[1] / 1000, q[2] / 1000);
+      const xt = Math.asin(Math.max(-1, Math.min(1, dot(v, n))));
+      if (Math.abs(xt) > tol) return false;
+      const along = Math.atan2(dot(cross(a, v), n), dot(a, v));          // A から B の向きに測った角度（後ろは負）
+      s.push(along / ab);
+    }
+    if (s.some((x) => x < -0.05 || x > 1.05)) return false;
+    return s[s.length - 1] - s[0] > 0.03;
+  }
+  /* 記録の空港と路線表の空港が20km以内（同じ街の古い空港と新しい空港など）なら、路線表の空港にそろえる。
+     ★2026-12-05：降りる直前に聞こえなくなった便が、近くの閉じた空港（アテネの旧空港 HEW・ドーハの旧空港 DIA）に当たっていた */
+  const close = (x, A) => { if (x === A.iata) return true; const a = x && G(x); return !!a && km(a.lat, a.lon, A.lat, A.lon) <= 20; };
+  let fixed = 0;
+  for (const f of flights) {
+    const r = route.get(f.cs); if (!r) continue;
+    const ok = [];
+    for (let i = 0; i + 1 < r.length; i++) {
+      const A = byIcao.get(r[i]), B = byIcao.get(r[i + 1]);
+      if (!A || !B || A === B) continue;
+      if (f.o && !close(f.o, A)) continue;
+      if (f.d && !close(f.d, B)) continue;
+      if (fits(f.p, A, B)) ok.push([A, B]);
+    }
+    if (ok.length !== 1) continue;
+    const [A, B] = ok[0];
+    if (!f.o) { f.o = A.iata; f.e = (f.e || 0) | 1; filledO++; } else if (f.o !== A.iata) { f.o = A.iata; fixed++; }
+    if (!f.d) { f.d = B.iata; f.e = (f.e || 0) | 2; filledD++; } else if (f.d !== B.iata) { f.d = B.iata; fixed++; }
+  }
+  console.log('路線表で埋めた 出発', filledO, '到着', filledD, '・同じ街の空港にそろえた', fixed);
 }
 
 /* ---- 書き出し */
@@ -185,17 +248,17 @@ for (let h = 0; h < 24; h++) {
     const p = f.p; if (p[0][0] > b || p[p.length - 1][0] < a) continue;
     let i0 = 0; while (i0 + 1 < p.length && p[i0 + 1][0] < a) i0++;
     let i1 = p.length - 1; while (i1 - 1 >= 0 && p[i1 - 1][0] > b) i1--;
-    list.push([f.id, f.cs, f.ty, f.o || '', f.d || '', p.slice(i0, i1 + 1)]);
+    list.push([f.id, f.cs, f.ty, f.o || '', f.d || '', p.slice(i0, i1 + 1), f.e || 0]);
   }
   counts.push(list.length);
   fs.writeFileSync(path.join(OUT, 'hours', String(h).padStart(2, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, h, f: list }));
 }
 const bucket = (cs) => { let x = 0; for (const c of cs) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 128; };
 const boxes = Array.from({ length: 128 }, () => ({}));
-for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p]); }
+for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p, f.e || 0]); }
 boxes.forEach((b, i) => fs.writeFileSync(path.join(OUT, 'tracks', String(i).padStart(3, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, t: b })));
 fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify({
-  v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: kept, stitched, perHour: counts,
+  v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: flights.length, stitched, filledO, filledD, perHour: counts,
   src: 'adsb.lol globe_history (ODbL 1.0) https://github.com/adsblol', license: 'ODbL-1.0',
 }));
 console.log('書いた:', OUT, '便', kept, '・1時間ごと', counts.join(' '));
