@@ -24,6 +24,11 @@ Flights that were already in the air at 00:00 UTC are joined with the previous d
 so they keep their real departure airport. Two days are published at a time
 (the page shows the same time yesterday, or two days ago early in the UTC morning before the new day is out).
 
+Receivers are on land, so flights over the oceans go quiet. Where a flight's departure or arrival airport is known
+and it went quiet at cruise altitude, its position is **estimated** along the great circle toward (or from) that airport
+at its last measured speed, stopping 150 km short of the airport (`estimate.mjs`). Estimated points carry a fifth value `1`
+(`[seconds, lat×1000, lon×1000, altitude/100, 1]`); the page labels them as estimated and does not draw them as part of the recorded track.
+
 The job is `.github/workflows/daily.yml` (04:40 UTC). It does not commit data to this repository;
 the files are deployed straight to GitHub Pages.
 

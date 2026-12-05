@@ -8,7 +8,8 @@
      2) 便ごとに分け、便名の頭3文字（ICAO の会社記号）が PILOT VALUE の会社の表に在る便だけ残す
      3) 出発・到着の空港を「実際に飛び立った・降りた場所」から決める（地上か低い高度の点 → 20km 以内の空港）
      4) 跡を間引く（形が変わらない範囲で・10分に1点は残す）
-     5) 書き出す
+     5) 受信の届かない所（海の上）を大圏で推定する（estimate.mjs。点の5つ目が 1 ＝ 推定。ページは「推定の位置」と書き、跡の線を引かない）
+     6) 書き出す
           hours/HH.json   その UTC の時間（HH）に飛んでいた便と、その時間の前後15分の跡（地図を動かす用）
           tracks/BB.json  便名ごとの1日の跡の全部（押したときに読む用・便名から決まる128の箱）
           index.json      日付・便の数・出どころ
@@ -28,6 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import vm from 'node:vm';
+import { estimate } from './estimate.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
 const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev'), ROUTES = arg('--routes');
@@ -238,6 +240,11 @@ if (ROUTES && fs.existsSync(ROUTES)) {
   console.log('路線表で埋めた 出発', filledO, '到着', filledD, '・同じ街の空港にそろえた', fixed);
 }
 
+/* ---- 受信の届かない所（海の上）を大圏で推定（estimate.mjs・2026-12-06）
+   推定した点は5つ目に 1 を持つ。ページは「推定の位置」と書き、跡の線を引かない */
+const est = estimate(flights, G);
+console.log('推定で埋めた 空白', est.gaps, '・聞こえなくなった先', est.fwd, '・聞こえる前', est.back);
+
 /* ---- 書き出し */
 fs.mkdirSync(path.join(OUT, 'hours'), { recursive: true });
 fs.mkdirSync(path.join(OUT, 'tracks'), { recursive: true });
@@ -258,7 +265,7 @@ const boxes = Array.from({ length: 128 }, () => ({}));
 for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p, f.e || 0]); }
 boxes.forEach((b, i) => fs.writeFileSync(path.join(OUT, 'tracks', String(i).padStart(3, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, t: b })));
 fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify({
-  v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: flights.length, stitched, filledO, filledD, perHour: counts,
+  v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: flights.length, stitched, filledO, filledD, estimated: est, perHour: counts,
   src: 'adsb.lol globe_history (ODbL 1.0) https://github.com/adsblol', license: 'ODbL-1.0',
 }));
 console.log('書いた:', OUT, '便', kept, '・1時間ごと', counts.join(' '));
