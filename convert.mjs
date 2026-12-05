@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+/* ═══════════════════════════════════════════════════════════════
+   convert.mjs — PAY RADAR（pilot-value.com/pay-radar.html）が読む「前の日の空」を作る
+   元＝ adsb.lol の globe_history（前日の全機の跡・ODbL 1.0）。毎日1回、GitHub の自動の仕組みが流す。
+
+   何をするか
+     1) 展開した traces/（機体ごとの1日の跡・gzip の JSON）を1つずつ読む
+     2) 便ごとに分け、便名の頭3文字（ICAO の会社記号）が PILOT VALUE の会社の表に在る便だけ残す
+     3) 出発・到着の空港を「実際に飛び立った・降りた場所」から決める（地上か低い高度の点 → 20km 以内の空港）
+     4) 跡を間引く（形が変わらない範囲で・10分に1点は残す）
+     5) 書き出す
+          hours/HH.json   その UTC の時間（HH）に飛んでいた便と、その時間の前後15分の跡（地図を動かす用）
+          tracks/BB.json  便名ごとの1日の跡の全部（押したときに読む用・便名から決まる128の箱）
+          index.json      日付・便の数・出どころ
+   守ること
+     ・機体の識別番号（hex）・登録記号は書き出さない。便名・機種・位置・高度・時刻だけ。
+     ・出どころ（adsb.lol・ODbL）を index.json と README に必ず書く。書き出した表も ODbL。
+   使い方
+     node convert.mjs --traces <traces のフォルダ> --day 2026-12-04 --codes <pay-radar-airlines.json> --airports <pv-airport-geo.js> --out <出力> [--prev <前の日の出力>]
+     （--codes と --airports は URL でもよい）
+     --prev を渡すと、日付をまたいで飛んでいた便（UTC の0時より前に出発）を前の日の跡とつなぎ、出発地と跡の頭を入れる
+   ═══════════════════════════════════════════════════════════════ */
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import vm from 'node:vm';
+
+const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
+const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev');
+const CODES = arg('--codes', 'https://pilot-value.com/pay-radar-airlines.json');
+const AIRPORTS = arg('--airports', 'https://pilot-value.com/pv-airport-geo.js');
+if (!TRACES || !/^\d{4}-\d{2}-\d{2}$/.test(DAY || '')) { console.error('使い方: --traces <dir> --day YYYY-MM-DD'); process.exit(2); }
+const DAY0 = Date.parse(DAY + 'T00:00:00Z') / 1000;
+
+const load = async (src) => /^https?:/.test(src) ? (await fetch(src)).text() : fs.readFileSync(src, 'utf8');
+
+/* ---- 会社の表（年収あり＋なし） */
+const codes = JSON.parse(await load(CODES));
+const KEEP = new Set([...Object.keys(codes.pay), ...Object.keys(codes.other)]);
+
+/* ---- 空港（IATA の付いた空港だけ・1度ごとの升目で引く） */
+const ctx = { window: {} }; vm.createContext(ctx); vm.runInContext(await load(AIRPORTS), ctx);
+const G = ctx.window.PV_AIRPORT_GEO;
+const grid = new Map();
+{
+  /* pv-airport-geo.js は関数だけを出すので、中の表の「IATA|ICAO|緯度×100|経度×100|」を全部拾ってから関数で引く。
+     ★空港名に「'」が入っている（Martha's Vineyard など）ので、文字列の引用符で切り出さない（2026-12-05 に約300空港しか読めなかった） */
+  const src = await load(AIRPORTS);
+  for (const c of src.matchAll(/(?:^|[;'"])([A-Z]{3})\|([A-Z0-9]{0,4})\|-?\d+\|-?\d+\|/g)) {
+    const a = G(c[1]); if (!a) continue;
+    const k = Math.floor(a.lat) + ',' + Math.floor(a.lon);
+    if (!grid.has(k)) grid.set(k, []);
+    if (!grid.get(k).includes(a)) grid.get(k).push(a);
+  }
+}
+console.log('空港', [...grid.values()].reduce((n, v) => n + v.length, 0));
+const RAD = Math.PI / 180;
+const km = (la1, lo1, la2, lo2) => { const a = Math.sin((la2 - la1) * RAD / 2) ** 2 + Math.cos(la1 * RAD) * Math.cos(la2 * RAD) * Math.sin((lo2 - lo1) * RAD / 2) ** 2; return 12742 * Math.asin(Math.min(1, Math.sqrt(a))); };
+function airportNear(lat, lon, maxKm = 20) {
+  let best = null, bd = maxKm;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    for (const a of grid.get((Math.floor(lat) + dy) + ',' + (Math.floor(lon) + dx)) || []) {
+      const d = km(lat, lon, a.lat, a.lon); if (d < bd) { bd = d; best = a; }
+    }
+  }
+  return best ? best.iata : null;
+}
+
+/* ---- 間引き（ダグラス・ポーカー＋10分に1点） */
+function simplify(pts, eps = 0.015) {
+  if (pts.length <= 2) return pts;
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const st = [[0, pts.length - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    const [, ay, ax] = pts[a], [, by, bx] = pts[b], dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1e-9;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs(dy * (pts[i][2] - ax) - dx * (pts[i][1] - ay)) / L; if (d > md) { md = d; mi = i; } }
+    if (md > eps) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  let last = pts[0][0];
+  for (let i = 1; i < pts.length; i++) { if (keep[i]) last = pts[i][0]; else if (pts[i][0] - last > 600) { keep[i] = 1; last = pts[i][0]; } }
+  return pts.filter((_, i) => keep[i]);
+}
+
+/* ---- 1機の1日の跡 → 便（leg）ごと */
+function legs(obj) {
+  const base = +obj.timestamp, out = [];
+  let cur = null, cs = '';
+  const close = () => { if (cur && cur.pts.length) out.push(cur); cur = null; };
+  for (const p of obj.trace || []) {
+    const t = base + +p[0], lat = p[1], lon = p[2];
+    if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+    const flags = +p[6] || 0, ac = p[8];
+    /* 区切るのは「新しい便が始まった」の印（flags の 2）と、便名の変わり目と、3時間を超える空白だけ。
+       ★海の上などで受信が途切れる（30分以上）のは普通なので、そこでは切らない（2026-12-05 に長距離便が4つに割れた）。
+       ★新しい便に入ったら便名を空に戻し、その便の中で最初に聞こえた便名を使う（前の便名を引きずらない） */
+    /* ★空白の前後がどちらも高い所（10,000 フィート超）なら、海の上で聞こえなかっただけ ＝ 同じ便のまま
+         （太平洋を渡る便は何時間も空白になる。2026-12-05 に UAL1 サンフランシスコ→シンガポールが3つに割れた） */
+    const prev = cur && cur.pts[cur.pts.length - 1];
+    const altNow = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? p[3] : null);
+    const low = (a) => a !== null && a !== undefined && a < 10000;
+    const fresh = ((flags & 2) || (prev && t - prev[0] > 3 * 3600)) && (!prev || low(prev[3]) || low(altNow));
+    if (fresh) cs = '';
+    const heard = ac && typeof ac === 'object' && typeof ac.flight === 'string' && ac.flight.trim() ? ac.flight.trim().toUpperCase() : '';
+    if (!cur || fresh || (cur.cs && heard && heard !== cur.cs)) { close(); cur = { cs: '', pts: [] }; }
+    if (heard) cs = heard;
+    if (!cur.cs && cs) cur.cs = cs;
+    const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? p[3] : null);
+    cur.pts.push([t, lat, lon, alt]);
+  }
+  close();
+  return out;
+}
+
+/* ---- 読む */
+const flights = [];
+let files = 0, kept = 0;
+function walk(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) { walk(f); continue; }
+    if (!/^trace_full_[0-9a-f~]+\.json$/i.test(e.name)) continue;
+    files++;
+    let buf = fs.readFileSync(f);
+    if (buf[0] === 0x1f && buf[1] === 0x8b) buf = zlib.gunzipSync(buf);
+    let obj; try { obj = JSON.parse(buf.toString('utf8')); } catch { continue; }
+    for (const L of legs(obj)) {
+      const m = /^([A-Z]{3})([0-9][0-9A-Z]{0,4})$/.exec(L.cs || '');
+      if (!m || !KEEP.has(m[1])) continue;
+      const pts = L.pts;
+      if (pts.length < 8 || pts[pts.length - 1][0] - pts[0][0] < 300) continue;
+      const f0 = pts[0], f1 = pts[pts.length - 1];
+      const o = (f0[3] !== null && f0[3] < 5000) ? airportNear(f0[1], f0[2]) : null;
+      const d = (f1[3] !== null && f1[3] < 5000) ? airportNear(f1[1], f1[2]) : null;
+      const sp = simplify(pts);
+      flights.push({
+        cs: L.cs, ty: typeof obj.t === 'string' ? obj.t.slice(0, 4) : '', o, d,
+        p: sp.map(([t, la, lo, al]) => [Math.round(t - DAY0), Math.round(la * 1000), Math.round(lo * 1000), al === null ? -1 : Math.round(al / 100)]),
+      });
+      kept++;
+    }
+    if (files % 20000 === 0) console.log(`  ${files} 機 / 便 ${kept}`);
+  }
+}
+walk(TRACES);
+flights.forEach((f, i) => { f.id = i; });
+console.log(`読んだ機体 ${files} ・残した便 ${kept}`);
+
+/* ---- 日付をまたいだ便をつなぐ（前の日の出力の tracks から）
+   前の日の終わり（23:30 より後）まで飛んでいて到着の無い便と、この日の頭（0:30 まで）から飛んでいて出発の無い便を、
+   同じ便名・1時間以内・300km 以内でつなぐ。出発地と跡の頭（時刻は −86400 秒）をこちらへ写す */
+let stitched = 0;
+if (PREV && fs.existsSync(path.join(PREV, 'tracks'))) {
+  const tail = new Map();
+  for (const n of fs.readdirSync(path.join(PREV, 'tracks'))) {
+    let j; try { j = JSON.parse(fs.readFileSync(path.join(PREV, 'tracks', n), 'utf8')); } catch { continue; }
+    for (const [cs, ls] of Object.entries(j.t || {})) for (const L of ls) {
+      const p = L[3]; if (!p || !p.length || L[2] || p[p.length - 1][0] < 86400 - 1800) continue;
+      if (!tail.has(cs)) tail.set(cs, []);
+      tail.get(cs).push(L);
+    }
+  }
+  for (const f of flights) {
+    if (f.o || f.p[0][0] > 1800) continue;
+    const a = f.p[0];
+    const L = (tail.get(f.cs) || []).find((L) => {
+      const z = L[3][L[3].length - 1], gap = a[0] + 86400 - z[0];
+      return gap >= 0 && gap <= 3600 && km(z[1] / 1000, z[2] / 1000, a[1] / 1000, a[2] / 1000) < 300;
+    });
+    if (!L) continue;
+    f.o = L[1] || null;
+    f.p = L[3].map(([t, la, lo, al]) => [t - 86400, la, lo, al]).filter((q) => q[0] < a[0]).concat(f.p);
+    stitched++;
+  }
+  console.log('日付をまたいでつないだ便', stitched);
+}
+
+/* ---- 書き出し */
+fs.mkdirSync(path.join(OUT, 'hours'), { recursive: true });
+fs.mkdirSync(path.join(OUT, 'tracks'), { recursive: true });
+const counts = [];
+for (let h = 0; h < 24; h++) {
+  const a = h * 3600 - 900, b = (h + 1) * 3600 + 900, list = [];
+  for (const f of flights) {
+    const p = f.p; if (p[0][0] > b || p[p.length - 1][0] < a) continue;
+    let i0 = 0; while (i0 + 1 < p.length && p[i0 + 1][0] < a) i0++;
+    let i1 = p.length - 1; while (i1 - 1 >= 0 && p[i1 - 1][0] > b) i1--;
+    list.push([f.id, f.cs, f.ty, f.o || '', f.d || '', p.slice(i0, i1 + 1)]);
+  }
+  counts.push(list.length);
+  fs.writeFileSync(path.join(OUT, 'hours', String(h).padStart(2, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, h, f: list }));
+}
+const bucket = (cs) => { let x = 0; for (const c of cs) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 128; };
+const boxes = Array.from({ length: 128 }, () => ({}));
+for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p]); }
+boxes.forEach((b, i) => fs.writeFileSync(path.join(OUT, 'tracks', String(i).padStart(3, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, t: b })));
+fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify({
+  v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: kept, stitched, perHour: counts,
+  src: 'adsb.lol globe_history (ODbL 1.0) https://github.com/adsblol', license: 'ODbL-1.0',
+}));
+console.log('書いた:', OUT, '便', kept, '・1時間ごと', counts.join(' '));

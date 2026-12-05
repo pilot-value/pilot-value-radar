@@ -1,0 +1,11 @@
+Data files (the published <day>/ folders and latest.json)
+
+This database is made available under the Open Database License:
+http://opendatacommons.org/licenses/odbl/1.0/
+Any rights in individual contents of the database are licensed under the Database Contents License:
+http://opendatacommons.org/licenses/dbcl/1.0/
+
+It is derived from flight data published by adsb.lol (https://www.adsb.lol/), which is
+made available under the Open Database License (ODbL) 1.0.
+
+Scripts (convert.mjs and the workflow files) are © PILOT VALUE and may be reused under the MIT License.

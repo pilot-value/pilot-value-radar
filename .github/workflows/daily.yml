@@ -1,0 +1,103 @@
+# 毎日1回：adsb.lol が公開した前の日の跡（globe_history）を読み、PAY RADAR が読む小さな JSON に直して GitHub Pages へ出す。
+# 出すのは前の日と、その前の日の2日分だけ（ページは「昨日の同じ時刻」を出し、昨日の分がまだ無い朝は2日前を出す）。
+# このリポジトリには何も書き込まない（毎日のデータで履歴を太らせない）。
+name: daily
+
+on:
+  schedule:
+    - cron: '40 4 * * *'          # adsb.lol の公開は UTC 3:30 ごろ。間に合わなければ下で待つ
+  workflow_dispatch:
+    inputs:
+      day:
+        description: 'YYYY-MM-DD（空なら UTC の昨日）'
+        required: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SITE: https://pilot-value.github.io/pilot-value-radar
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: どの日か
+        id: d
+        run: |
+          DAY="${{ inputs.day }}"
+          [ -z "$DAY" ] && DAY=$(date -u -d yesterday +%F)
+          echo "day=$DAY" >> "$GITHUB_OUTPUT"
+          echo "prev=$(date -u -d "$DAY -1 day" +%F)" >> "$GITHUB_OUTPUT"
+          echo "repo=adsblol/globe_history_${DAY:0:4}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$(echo "$DAY" | tr - .)-planes-readsb-prod-0" >> "$GITHUB_OUTPUT"
+
+      - name: adsb.lol の公開を待つ（最長2時間）
+        run: |
+          for i in $(seq 1 24); do
+            if gh release view "${{ steps.d.outputs.tag }}" -R "${{ steps.d.outputs.repo }}" --json assets -q '.assets[].name' 2>/dev/null | grep -q '\.tar\.a'; then exit 0; fi
+            echo "まだ公開されていない（$i 回目）"; sleep 300
+          done
+          echo "公開されなかった"; exit 1
+
+      - name: 落として traces だけ取り出す
+        run: |
+          mkdir -p dl work
+          gh release download "${{ steps.d.outputs.tag }}" -R "${{ steps.d.outputs.repo }}" -p '*.tar.a*' -D dl
+          cat dl/*.tar.a* | tar -x -C work --wildcards './traces/*'
+          rm -rf dl
+          du -sh work/traces
+
+      - name: 前の日の分を、いま出ている所から持ってくる（日付をまたいだ便をつなぐのと、2日分を出し続けるため）
+        run: |
+          P="${{ steps.d.outputs.prev }}"
+          mkdir -p site
+          if curl -sSfL "$SITE/$P/index.json" -o /dev/null; then
+            mkdir -p "site/$P/hours" "site/$P/tracks"
+            curl -sSfL "$SITE/$P/index.json" -o "site/$P/index.json"
+            { for h in $(seq -w 0 23); do echo "hours/$h.json"; done; for b in $(seq -w 0 127); do echo "tracks/$b.json"; done; } \
+              | xargs -P 8 -I{} curl -sSfL --retry 3 "$SITE/$P/{}" -o "site/$P/{}"
+            echo "前の日 $P を持ってきた"
+          else
+            echo "前の日 $P は出ていない（初回など）"
+          fi
+
+      - name: 小さな JSON に直す
+        run: |
+          D="${{ steps.d.outputs.day }}" P="${{ steps.d.outputs.prev }}"
+          ARGS=""
+          [ -d "site/$P/tracks" ] && ARGS="--prev site/$P"
+          node convert.mjs --traces work/traces --day "$D" --out "site/$D" $ARGS
+          rm -rf work
+          node -e '
+            const fs = require("fs");
+            const days = fs.readdirSync("site").filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();
+            fs.writeFileSync("site/latest.json", JSON.stringify({ v: 1, days, generated: new Date().toISOString(),
+              src: "adsb.lol globe_history (ODbL 1.0) https://github.com/adsblol", license: "ODbL-1.0" }));
+            console.log("出す日", days.join(", "));
+          '
+          cp README.md LICENSE site/
+          du -sh site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
