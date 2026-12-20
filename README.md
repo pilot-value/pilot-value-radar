@@ -20,8 +20,18 @@ Each flight keeps only its callsign, aircraft type, positions, altitude and time
 plus the departure and arrival airports where it took off and landed.
 Aircraft hex codes and registrations are not included.
 
-Flights that were already in the air at 00:00 UTC are joined with the previous day's track,
-so they keep their real departure airport. Two days are published at a time
+A trace is cut into flights where the aircraft lands and takes off again, and where its callsign changes.
+When an aircraft turns around at an airport that receivers cannot hear, its trace goes quiet on the way down and comes back
+on the way up, and the next callsign is only heard a few positions later. Those two flights are cut at the gap, not at the position
+where the new callsign was first heard: the outbound track ends before the gap and the return track starts after it.
+A gap counts only if the aircraft could have landed in it (it is at least 20 minutes longer than the time needed to fly
+between its two ends at cruise speed); a callsign that really changes in the air still cuts the flight where it changed.
+
+Flights that were still in the air at the end of the previous day (heard after 23:30 UTC, no recorded landing) are joined with
+the same callsign heard before 00:30 UTC, within one hour and 300 km, so they keep their real departure airport and the earlier
+part of their track (positions before 00:00 UTC have negative times). An arrival airport taken from the flight number's route
+(see below) does not count as a landing. Only recorded positions are carried over; estimated ones (see below) are worked out again for the new day.
+Two days are published at a time
 (the page shows the same time yesterday, or two days ago early in the UTC morning before the new day is out).
 
 Receivers are on land, so flights over the oceans go quiet. Where a flight's departure or arrival airport is known
@@ -31,6 +41,13 @@ at its last measured speed, stopping 150 km short of the airport (`estimate.mjs`
 
 The job is `.github/workflows/daily.yml` (04:40 UTC). It does not commit data to this repository;
 the files are deployed straight to GitHub Pages.
+
+## Checks
+
+- `node test-convert.mjs` runs `convert.mjs` on a small made-up set of traces (no network, no real flights) and checks
+  how flights are cut and how they are joined across midnight.
+- `node count-splits.mjs` reads one or two of the published `hours` files and counts flights that are cut in mid-air
+  and flights joined across midnight, to compare a day before and after it is rebuilt.
 
 ## Source and licence
 

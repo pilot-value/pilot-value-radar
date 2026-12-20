@@ -89,6 +89,31 @@ function simplify(pts, eps = 0.015) {
   return pts.filter((_, i) => keep[i]);
 }
 
+/* ---- 便名が変わった所で切るとき、どこで切るか（2026-12-21）
+   着陸が受信できない空港で折り返す便は、空白の前後がどちらも高いので下の fresh では切れず、帰りの便名が初めて聞こえた点で切っていた。
+   便名（p[8] の flight）はほとんどの点に付いていないので、帰りの頭の何点かが行きの便に残り、行きの跡は空の途中で終わり、
+   帰りの跡は空の途中から始まっていた（その空白を estimate.mjs が同じ便の空白として大圏で埋め、行きの便に本当は無い道まで付いた）。
+   → その便の中を戻って「降りていられた空白」を探し、在ればそこで切る（空白の前＝前の便・空白の後ろ＝次の便）。
+     降りていられた空白 ＝ 点の無い時間から、前後の2点の間を巡航の速さ（700km/h）で飛ぶ時間を引いても、20分以上余る空白。
+       ★空白の長さだけで決めない。航路の途中で聞こえなかっただけの空白は、進んだ距離で時間を使い切るので当たらない
+         ＝ 本当に空の上で便名が変わった便は、今までどおり変わった点で切る（跡が空白のぶんだけ消えない）。
+     戻る範囲 ＝ 前の便名が最後に聞こえた点（heardAt）より後ろ。その後ろの点は、どちらの便の物か決める手がかりが無い。
+       ★便名の入れ替えが遅れた便（折り返したあとも前の便名のまま飛び、空の上で直す）のために、
+         変わり目の手前30分の中に在る空白は、前の便名が聞こえた後でも使う。
+   pts ＝ いまの便の点・now ＝ 便名が変わった点 [秒, 緯度, 経度]。返すのは pts の添字（ここから後ろが次の便）。
+   見つからないとき・変わった点のすぐ手前が空白のときは pts.length ＝ 今までと同じ所で切る */
+const LAND_SPARE = 20 * 60, CRUISE_KM_S = 700 / 3600, LATE_CS = 30 * 60;
+function turnedAt(pts, heardAt, now) {
+  let b = now;
+  for (let k = pts.length; k > 0; k--) {
+    const a = pts[k - 1];
+    if (k <= heardAt && now[0] - b[0] > LATE_CS) break;
+    if (b[0] - a[0] - km(a[1], a[2], b[1], b[2]) / CRUISE_KM_S >= LAND_SPARE) return k;
+    b = a;
+  }
+  return pts.length;
+}
+
 /* ---- 1機の1日の跡 → 便（leg）ごと */
 function legs(obj) {
   const base = +obj.timestamp, out = [];
@@ -109,9 +134,16 @@ function legs(obj) {
     const fresh = ((flags & 2) || (prev && t - prev[0] > 3 * 3600)) && (!prev || low(prev[3]) || low(altNow));
     if (fresh) cs = '';
     const heard = ac && typeof ac === 'object' && typeof ac.flight === 'string' && ac.flight.trim() ? ac.flight.trim().toUpperCase() : '';
-    if (!cur || fresh || (cur.cs && heard && heard !== cur.cs)) { close(); cur = { cs: '', pts: [] }; }
+    /* ★便名が変わって切るときは、降りていられた空白まで戻り、空白の後ろの点を次の便へ移す（上の turnedAt）。
+         h ＝ その便の便名が最後に聞こえた点の添字（fresh で切るときは今までどおり、点を移さない） */
+    const changed = !!(cur && !fresh && cur.cs && heard && heard !== cur.cs);
+    if (!cur || fresh || changed) {
+      const tail = changed ? cur.pts.splice(turnedAt(cur.pts, cur.h, [t, lat, lon])) : [];
+      close(); cur = { cs: '', h: -1, pts: tail };
+    }
     if (heard) cs = heard;
     if (!cur.cs && cs) cur.cs = cs;
+    if (heard && heard === cur.cs) cur.h = cur.pts.length;
     const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? p[3] : null);
     cur.pts.push([t, lat, lon, alt]);
   }
@@ -155,30 +187,39 @@ flights.forEach((f, i) => { f.id = i; });
 console.log(`読んだ機体 ${files} ・残した便 ${kept}`);
 
 /* ---- 日付をまたいだ便をつなぐ（前の日の出力の tracks から）
-   前の日の終わり（23:30 より後）まで飛んでいて到着の無い便と、この日の頭（0:30 まで）から飛んでいて出発の無い便を、
-   同じ便名・1時間以内・300km 以内でつなぐ。出発地と跡の頭（時刻は −86400 秒）をこちらへ写す */
+   前の日の終わり（23:30 より後）まで聞こえていて、まだ降りていない便と、この日の頭（0:30 まで）から飛んでいて出発の無い便を、
+   同じ便名・1時間以内・300km 以内でつなぐ。出発地と跡の頭（時刻は −86400 秒）をこちらへ写す
+   ★「まだ降りていない」＝ 到着地が無いか、在っても路線表で埋めた物（e の 2）。記録から決まった到着地だけが「降りた」の印。
+       2026-12-21：到着地が在れば外していたので、路線表が到着地を埋めるようになってから、空にいる便まで「着いた便」として外れていた
+       （12-19 はつないだ便が 17・0時に高い所にいたのにつながらなかった便が 4,328）。
+   ★前の日の「最後の点」は、最後に聞こえた点（L.z）で見る。前の日は到着地へ向けて推定の点（5つ目が 1）を 25:00 まで足しているので、
+       最後の点そのもので比べると、0時を過ぎた推定の位置とこの日の頭を比べることになり、合わない。
+   ★写すのは聞こえた点だけ。前の日の推定の点は1つも写さない（途中の空白は、下の estimate がこの日の決まりで埋め直す）。
+       写すと、推定の印（5つ目の 1）が落ちて、ページが推定の位置を記録の跡として線で描く */
 let stitched = 0;
 if (PREV && fs.existsSync(path.join(PREV, 'tracks'))) {
   const tail = new Map();
   for (const n of fs.readdirSync(path.join(PREV, 'tracks'))) {
     let j; try { j = JSON.parse(fs.readFileSync(path.join(PREV, 'tracks', n), 'utf8')); } catch { continue; }
     for (const [cs, ls] of Object.entries(j.t || {})) for (const L of ls) {
-      const p = L[3]; if (!p || !p.length || L[2] || p[p.length - 1][0] < 86400 - 1800) continue;
+      const p = L[3]; if (!p || !p.length || (L[2] && !(L[4] & 2))) continue;
+      let z = p.length - 1; while (z >= 0 && p[z][4]) z--;
+      if (z < 0 || p[z][0] < 86400 - 1800) continue;
       if (!tail.has(cs)) tail.set(cs, []);
-      tail.get(cs).push(L);
+      tail.get(cs).push({ o: L[1], e: L[4], p, z });
     }
   }
   for (const f of flights) {
     if (f.o || f.p[0][0] > 1800) continue;
     const a = f.p[0];
     const L = (tail.get(f.cs) || []).find((L) => {
-      const z = L[3][L[3].length - 1], gap = a[0] + 86400 - z[0];
+      const z = L.p[L.z], gap = a[0] + 86400 - z[0];
       return gap >= 0 && gap <= 3600 && km(z[1] / 1000, z[2] / 1000, a[1] / 1000, a[2] / 1000) < 300;
     });
     if (!L) continue;
-    f.o = L[1] || null;
-    if (f.o && (L[4] & 1)) f.e = (f.e || 0) | 1;
-    f.p = L[3].map(([t, la, lo, al]) => [t - 86400, la, lo, al]).filter((q) => q[0] < a[0]).concat(f.p);
+    f.o = L.o || null;
+    if (f.o && (L.e & 1)) f.e = (f.e || 0) | 1;
+    f.p = L.p.filter((q) => !q[4]).map(([t, la, lo, al]) => [t - 86400, la, lo, al]).filter((q) => q[0] < a[0]).concat(f.p);
     stitched++;
   }
   console.log('日付をまたいでつないだ便', stitched);
