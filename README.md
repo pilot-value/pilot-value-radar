@@ -39,7 +39,8 @@ and it went quiet at cruise altitude, its position is **estimated** along the gr
 at its last measured speed, stopping 150 km short of the airport (`estimate.mjs`). Estimated points carry a fifth value `1`
 (`[seconds, lat×1000, lon×1000, altitude/100, 1]`); the page labels them as estimated and does not draw them as part of the recorded track.
 
-The job is `.github/workflows/daily.yml` (04:40 UTC). It does not commit data to this repository;
+The job is `.github/workflows/daily.yml`. It looks every 30 minutes and builds a day once, as soon as adsb.lol has finished
+publishing it (about 03:30 UTC). It does not commit data to this repository;
 the files are deployed straight to GitHub Pages.
 
 ## Checks

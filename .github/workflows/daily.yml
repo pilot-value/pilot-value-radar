@@ -5,7 +5,9 @@ name: daily
 
 on:
   schedule:
-    - cron: '40 4 * * *'          # adsb.lol の公開は UTC 3:30 ごろ。間に合わなければ下で待つ
+    # adsb.lol の公開は UTC 3:25〜3:35 ごろ。GitHub の予定の実行は5〜20時間遅れて始まる（2026-12 の実測）ので、1日1回の予定では
+    # 前の日の空が昼過ぎまで出ない。30分ごとに軽く見に行き、「元が出そろっていて、まだ出していない日」だけ作る（ほかの回は数秒で終わる）
+    - cron: '13,43 * * * *'
   workflow_dispatch:
     inputs:
       day:
@@ -22,9 +24,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 5
+    outputs:
+      need: ${{ steps.c.outputs.need }}
+      day: ${{ steps.c.outputs.day }}
+      prev: ${{ steps.c.outputs.prev }}
+      repo: ${{ steps.c.outputs.repo }}
+      tag: ${{ steps.c.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SITE: https://pilot-value.github.io/pilot-value-radar
+      ASK: ${{ inputs.day }}
+    steps:
+      - name: 作る日があるか
+        id: c
+        run: |
+          DAY="$ASK"
+          [ -z "$DAY" ] && DAY=$(date -u -d yesterday +%F)
+          case "$DAY" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "日付の形が違う"; exit 1 ;; esac
+          REPO="adsblol/globe_history_${DAY:0:4}"
+          TAG="v$(echo "$DAY" | tr - .)-planes-readsb-prod-0"
+          {
+            echo "day=$DAY"
+            echo "prev=$(date -u -d "$DAY -1 day" +%F)"
+            echo "repo=$REPO"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+          done_() { echo "$1"; echo "need=no" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          # もう出している日は何もしない（日を指定して手で流したときは、作り直す）
+          if [ -z "$ASK" ] && curl -sSfL --retry 3 "$SITE/latest.json" | grep -q "\"$DAY\""; then
+            done_ "$DAY はもう出ている"
+          fi
+          # 元のファイルは分けて順に上がる（1つ目から出そろうまで約5分）。公開から15分たって、全部上がり終えたものだけ使う
+          export OLD=$(date -u -d '15 minutes ago' +%FT%TZ)
+          READY=$(gh release view "$TAG" -R "$REPO" --json assets,publishedAt \
+            --jq '.publishedAt <= env.OLD and ([.assets[] | select(.name | contains(".tar.a"))] | length > 0 and all(.state == "uploaded"))' 2>/dev/null || true)
+          if [ "$READY" = true ]; then
+            echo "$DAY を作る"; echo "need=yes" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # 夜（UTC 20時台）になっても元が出ていない日と、手で指定した日が無いときだけ、失敗として知らせる
+          if [ -n "$ASK" ] || [ "$(date -u +%H)" = 20 ]; then echo "$DAY の元がまだ無い"; exit 1; fi
+          done_ "$DAY の元はまだ出そろっていない"
+
+  build:
+    needs: check
+    if: needs.check.outputs.need == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -38,35 +87,17 @@ jobs:
         with:
           node-version: 20
 
-      - name: どの日か
-        id: d
-        run: |
-          DAY="${{ inputs.day }}"
-          [ -z "$DAY" ] && DAY=$(date -u -d yesterday +%F)
-          echo "day=$DAY" >> "$GITHUB_OUTPUT"
-          echo "prev=$(date -u -d "$DAY -1 day" +%F)" >> "$GITHUB_OUTPUT"
-          echo "repo=adsblol/globe_history_${DAY:0:4}" >> "$GITHUB_OUTPUT"
-          echo "tag=v$(echo "$DAY" | tr - .)-planes-readsb-prod-0" >> "$GITHUB_OUTPUT"
-
-      - name: adsb.lol の公開を待つ（最長2時間）
-        run: |
-          for i in $(seq 1 24); do
-            if gh release view "${{ steps.d.outputs.tag }}" -R "${{ steps.d.outputs.repo }}" --json assets -q '.assets[].name' 2>/dev/null | grep -q '\.tar\.a'; then exit 0; fi
-            echo "まだ公開されていない（$i 回目）"; sleep 300
-          done
-          echo "公開されなかった"; exit 1
-
       - name: 落として traces だけ取り出す
         run: |
           mkdir -p dl work
-          gh release download "${{ steps.d.outputs.tag }}" -R "${{ steps.d.outputs.repo }}" -p '*.tar.a*' -D dl
+          gh release download "${{ needs.check.outputs.tag }}" -R "${{ needs.check.outputs.repo }}" -p '*.tar.a*' -D dl
           cat dl/*.tar.a* | tar -x -C work --wildcards './traces/*'
           rm -rf dl
           du -sh work/traces
 
       - name: 前の日の分を、いま出ている所から持ってくる（日付をまたいだ便をつなぐのと、2日分を出し続けるため）
         run: |
-          P="${{ steps.d.outputs.prev }}"
+          P="${{ needs.check.outputs.prev }}"
           mkdir -p site
           if curl -sSfL "$SITE/$P/index.json" -o /dev/null; then
             mkdir -p "site/$P/hours" "site/$P/tracks"
@@ -87,7 +118,7 @@ jobs:
 
       - name: 小さな JSON に直す
         run: |
-          D="${{ steps.d.outputs.day }}" P="${{ steps.d.outputs.prev }}"
+          D="${{ needs.check.outputs.day }}" P="${{ needs.check.outputs.prev }}"
           ARGS="--routes $(ls -d vrs/*/routes/schema-01)"
           [ -d "site/$P/tracks" ] && ARGS="$ARGS --prev site/$P"
           node convert.mjs --traces work/traces --day "$D" --out "site/$D" $ARGS
