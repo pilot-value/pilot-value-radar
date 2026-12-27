@@ -130,7 +130,7 @@ const yesterday = {
 /* ---- 書いて、流す */
 const ROOT = KEEP ? path.resolve(KEEP) : fs.mkdtempSync(path.join(os.tmpdir(), 'radar-test-'));
 const put = (rel, text) => { const f = path.join(ROOT, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); return f; };
-const codes = put('in/codes.json', JSON.stringify({ pay: { ZZZ: 'test-air' }, other: {} }));
+const codes = put('in/codes.txt', 'ZZZ\n');
 const airports = put('in/airports.js', airportsJs);
 put('in/routes/Z/ZZZ-all.csv', routesCsv);
 for (const [dir, base, set] of [['in/traces-prev', P0, yesterday], ['in/traces', D0, today]]) {

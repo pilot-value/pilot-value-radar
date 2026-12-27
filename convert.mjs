@@ -17,7 +17,7 @@
      ・機体の識別番号（hex）・登録記号は書き出さない。便名・機種・位置・高度・時刻だけ。
      ・出どころ（adsb.lol・ODbL）を index.json と README に必ず書く。書き出した表も ODbL。
    使い方
-     node convert.mjs --traces <traces のフォルダ> --day 2026-12-04 --codes <pay-radar-airlines.json> --airports <pv-airport-geo.js> --out <出力> [--prev <前の日の出力>]
+     node convert.mjs --traces <traces のフォルダ> --day 2026-12-04 --codes <pay-radar-codes.txt> --airports <pv-airport-geo.js> --out <出力> [--prev <前の日の出力>]
      （--codes と --airports は URL でもよい）
      --prev を渡すと、日付をまたいで飛んでいた便（UTC の0時より前に出発）を前の日の跡とつなぎ、出発地と跡の頭を入れる
      --routes に VRS standing-data（CC0）の routes/schema-01 のフォルダを渡すと、受信機の届かない所で出発・到着が聞こえなかった便を、
@@ -33,16 +33,21 @@ import { estimate } from './estimate.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
 const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev'), ROUTES = arg('--routes');
-const CODES = arg('--codes', 'https://pilot-value.com/pay-radar-airlines.json');
+const CODES = arg('--codes', 'https://pilot-value.com/pay-radar-codes.txt');
 const AIRPORTS = arg('--airports', 'https://pilot-value.com/pv-airport-geo.js');
 if (!TRACES || !/^\d{4}-\d{2}-\d{2}$/.test(DAY || '')) { console.error('使い方: --traces <dir> --day YYYY-MM-DD'); process.exit(2); }
 const DAY0 = Date.parse(DAY + 'T00:00:00Z') / 1000;
 
-const load = async (src) => /^https?:/.test(src) ? (await fetch(src)).text() : fs.readFileSync(src, 'utf8');
+const load = async (src) => {
+  if (!/^https?:/.test(src)) return fs.readFileSync(src, 'utf8');
+  const r = await fetch(src);
+  if (!r.ok) throw new Error(`読めない（${r.status}）: ${src}`);
+  return r.text();
+};
 
-/* ---- 会社の表（年収あり＋なし） */
-const codes = JSON.parse(await load(CODES));
-const KEEP = new Set([...Object.keys(codes.pay), ...Object.keys(codes.other)]);
+/* ---- 会社記号の一覧（1行に1つ） */
+const KEEP = new Set((await load(CODES)).split(/\s+/).filter((c) => /^[A-Z]{3}$/.test(c)));
+if (!KEEP.size || (/^https?:/.test(CODES) && KEEP.size < 500)) throw new Error(`会社記号が ${KEEP.size} しか無い: ${CODES}`);
 
 /* ---- 空港（IATA の付いた空港だけ・1度ごとの升目で引く） */
 const ctx = { window: {} }; vm.createContext(ctx); vm.runInContext(await load(AIRPORTS), ctx);
