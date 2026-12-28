@@ -96,7 +96,7 @@ const longNext = (hhmm) => A + 850 * (T(hhmm) + 86400 - T('21:00')) / 3600 / KM_
    形だけを見る間引き（2026-12-28 まで）は、まっすぐなので途中の点をほとんど捨て、再生の位置が何 km もずれた。
    低い所で経度 −145（升目の境）をまたぐ */
 const DECEL = 1500, KMS = 1.852 / 3600, slowKm = (s) => (450 * s - (310 / DECEL) * s * s / 2) * KMS, slowKt = (s) => 450 - 310 * s / DECEL;
-const LON9 = -145 - (slowKm(DECEL) - 60) / KM_DEG;
+const LON9 = -145 - (slowKm(DECEL) - 25) / KM_DEG;
 const slow9 = () => { const tr = []; for (let s = 0; s <= DECEL; s += 10) tr.push([T('6:00') + s + 0.4, 0, +(LON9 + slowKm(s + 0.4) / KM_DEG).toFixed(6), Math.round(30000 * (1 - s / DECEL)) || 'ground', +slowKt(s).toFixed(1), 90, 0, null, s % 40 === 0 ? { flight: 'ZZZ601  ' } : null]); return tr; };
 
 const today = {
@@ -240,7 +240,13 @@ console.log('\n▼5 再生したときの位置が、元の記録から離れな
       for (let i = 0; i + 1 < q.length; i++) for (let t = q[i][0]; t <= q[i + 1][0]; t++) { far = Math.max(far, Math.abs(between(q[i], q[i + 1], t)[1] - true9(t)) * KM_DEG * 1000); seen++; }
     }
   }
-  ok('⑨ 細かい段：15,000ft より下のあいだ、位置のずれが 25m 以内・途中が抜けていない', seen >= last - first && last - first > 700 && far < 25, `ずれ ${Math.round(far)}m・${Math.round(last - first)}秒ぶん`);
+  ok('⑨ 細かい段：10,000ft より下のあいだ、位置のずれが 25m 以内・途中が抜けていない', seen >= last - first && last - first > 450 && far < 25, `ずれ ${Math.round(far)}m・${Math.round(last - first)}秒ぶん`);
+}
+{
+  /* ページ（pay-radar.js の fineAt）も同じ式を持つ。向こうの検査 assert-pay-radar.mjs も、同じ入力でこの4つの答えを見る ＝ 片方だけ直すと、どちらかが落ちる */
+  const { between } = await import('./thin.mjs'), a = [100, 51.47, -0.6, 2000, 140, 40], b = [125, 51.4785, -0.5745, 1500, 138, 85], c = [125, 51.4785, -0.5745, 1500, 300, 85];
+  const got = [105, 112, 120].map((t) => between(a, b, t)).concat([between(a, c, 112)]).map((q) => q.map((x) => +x.toFixed(6)));
+  ok('2点のあいだの曲線が、ページと取り決めた答えと同じ', JSON.stringify(got) === '[[51.472427,-0.596026,1900],[51.475438,-0.588904,1760],[51.477835,-0.579885,1600],[51.47408,-0.58776,1760]]', JSON.stringify(got));
 }
 console.log('\n▼4 書き出す形は今までと同じ');
 {

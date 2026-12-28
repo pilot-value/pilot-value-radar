@@ -10,9 +10,9 @@
      4) 跡を間引く（再生したときの位置と高度が、元の点から決めた幅に収まる範囲で・10分に1点は残す。thin.mjs）
      5) 受信の届かない所（海の上）を大圏で推定する（estimate.mjs。点の5つ目が 1 ＝ 推定。ページは「推定の位置」と書き、跡の線を引かない）
      6) 書き出す
-          hours/HH.json   その UTC の時間（HH）に飛んでいた便と、その時間の前後15分の跡（地図を動かす用）
+          hours/HH.json   その UTC の時間（HH）に飛んでいた便と、その時間の前後3分の跡（地図を動かす用）
           tracks/BB.json  便名ごとの1日の跡の全部（押したときに読む用・便名から決まる128の箱）
-          fine/HH/升目.json  15,000ft より下の細かい跡（5度の升目ごと・空港まで寄ったときに読む用）。在る升目の名前は hours/HH.json の fine に書く
+          fine/HH/升目.json  10,000ft より下の細かい跡（5度の升目ごと・空港まで寄ったときに読む用）。在る升目の名前は hours/HH.json の fine に書く
           index.json      日付・便の数・出どころ
    守ること
      ・機体の識別番号（hex）・登録記号は書き出さない。便名・機種・位置・高度・時刻だけ。
@@ -292,10 +292,11 @@ fs.mkdirSync(path.join(OUT, 'hours'), { recursive: true });
 fs.mkdirSync(path.join(OUT, 'tracks'), { recursive: true });
 /* 細かい段：その時間に掛かる点を、5度の升目ごとに分ける。升目の境をまたぐ便は、となりの1点も両方に入れる（境目で途切れない）。
    1便は [番号, [最初の点の6つ, 次の点との差の6つ, …]]。差で書くのは軽くするため（圧縮で約半分） */
+const EDGE = 180;   // 1時間のファイルに入れる、前後の余分（秒）。ページは15秒ごとに時間の変わり目を見るので3分で足りる（2026-12-28 までは15分 ＝ 点の4分の1が余分だった）
 const TILE = 5, tileOf = (la, lo) => Math.floor((la / 1e5 + 90) / TILE) + '_' + Math.floor((((lo / 1e5 + 180) % 360 + 360) % 360) / TILE);
 let fineBytes = 0, fineFiles = 0, fineMax = 0;
 function writeFine(h) {
-  const a = h * 3600 - 60, b = (h + 1) * 3600 + 60, tiles = new Map();
+  const a = h * 3600 - EDGE, b = (h + 1) * 3600 + EDGE, tiles = new Map();
   for (const f of flights) for (const r of f.fine) {
     const n = r.length / 6; if (r[0] > b || r[(n - 1) * 6] < a) continue;
     let i0 = 0; while (i0 + 1 < n && r[(i0 + 1) * 6] < a) i0++;
@@ -315,7 +316,7 @@ function writeFine(h) {
 }
 const counts = [];
 for (let h = 0; h < 24; h++) {
-  const a = h * 3600 - 900, b = (h + 1) * 3600 + 900, list = [];
+  const a = h * 3600 - EDGE, b = (h + 1) * 3600 + EDGE, list = [];
   for (const f of flights) {
     const p = f.p; if (p[0][0] > b || p[p.length - 1][0] < a) continue;
     let i0 = 0; while (i0 + 1 < p.length && p[i0 + 1][0] < a) i0++;

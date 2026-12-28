@@ -12,8 +12,9 @@ and writes small JSON files that the page reads:
 | Path | Contents |
 |---|---|
 | `<day>/index.json` | Day, number of flights, source and licence |
-| `<day>/hours/HH.json` | Flights in the air during UTC hour HH, with their positions from 15 minutes before to 15 minutes after |
+| `<day>/hours/HH.json` | Flights in the air during UTC hour HH, with their positions from 3 minutes before to 3 minutes after, and the names of the `fine` tiles that exist for that hour |
 | `<day>/tracks/BBB.json` | The full track of each flight, grouped by callsign into 128 files |
+| `<day>/fine/HH/ROW_COL.json` | Closely spaced positions below 10,000 ft, in 5° tiles (`ROW` = floor((lat+90)/5), `COL` = floor((lon+180)/5)). One flight is `[id, [first point, then differences…]]`, six numbers a point: seconds, lat×1e5, lon×1e5, altitude/25, ground speed (kt), track (°); −1 = unknown |
 | `latest.json` | The days currently published |
 
 Each flight keeps only its callsign, aircraft type, positions, altitude and times,
@@ -31,6 +32,11 @@ Flights that were still in the air at the end of the previous day (heard after 2
 the same callsign heard before 00:30 UTC, within one hour and 300 km, so they keep their real departure airport and the earlier
 part of their track (positions before 00:00 UTC have negative times). An arrival airport taken from the flight number's route
 (see below) does not count as a landing. Only recorded positions are carried over; estimated ones (see below) are worked out again for the new day.
+
+Tracks are thinned (`thin.mjs`) so that the position **played back** between two kept points stays close to every recorded point,
+in place, time and altitude. The `fine` tiles stay within about 15 m; the `hours` and `tracks` files within a few hundred metres.
+`measure.mjs` counts the difference on a real day (`convert.mjs --measure out.json`).
+
 Two days are published at a time
 (the page shows the same time yesterday, or two days ago early in the UTC morning before the new day is out).
 

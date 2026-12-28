@@ -33,10 +33,11 @@ jobs:
       - name: 幅を2通りで測る
         run: |
           R=$(ls -d vrs/*/routes/schema-01)
-          for W in 400,200,150,100 250,150,100,75; do
+          for W in 400,300,200,150 500,300,300,200; do
             echo "######## 粗い段の幅 $W"
-            /usr/bin/time -v node convert.mjs --traces work/traces --day "$DAY" --out "out/$W" --routes "$R" --coarse "$W" --measure "m-$W.json" 2> t.txt || { cat t.txt; exit 1; }
+            /usr/bin/time -v node convert.mjs --traces work/traces --day "$DAY" --out "out/$W" --routes "$R" --coarse "$W" --measure "m-$W.json" --every 100 2> t.txt || { cat t.txt; exit 1; }
             grep -E 'Elapsed|Maximum resident' t.txt
+            for d in hours tracks fine; do echo "圧縮前 $d $(du -sm --apparent-size out/$W/$d | cut -f1)MB"; done
           done
       - name: 3D の見本に使う到着便（A350）を選ぶ
         run: |
@@ -51,7 +52,7 @@ jobs:
               if (T[i][3] !== 'ground' || T[i - 1][3] === 'ground' || !OK.has(cs.slice(0, 3))) continue;
               const ap = Object.keys(AP).find((k) => Math.abs(AP[k][0] - T[i][1]) < 0.05 && Math.abs(AP[k][1] - T[i][2]) < 0.07); if (!ap) continue;
               const t1 = T[i][0], w = T.filter((q) => q[0] >= t1 - 1500 && q[0] <= t1 + 240), gap = Math.max(...w.slice(1).map((q, k) => q[0] - w[k][0])), turn = w.reduce((s, q, k) => { if (!k || q[5] == null || w[k - 1][5] == null) return s; let d = Math.abs(q[5] - w[k - 1][5]); if (d > 180) d = 360 - d; return s + d; }, 0);
-              out.push({ cs, ty: o.t, ap, n: w.length, gap, turn: Math.round(turn), p: w.map((q) => { const x = q[8] || {}; return [+(o.timestamp + q[0]).toFixed(1), q[1], q[2], q[3], q[4], q[5], q[7], q[10] ?? null, q[12] ?? null, q[13] ?? null, x.true_heading ?? null]; }) }); } } };
+              if (w.length < 300 || gap > 25) continue; out.push({ cs, ty: o.t, ap, n: w.length, gap, turn: Math.round(turn), p: w.map((q) => { const x = q[8] || {}; return [+(o.timestamp + q[0]).toFixed(1), q[1], q[2], q[3], q[4], q[5], q[7], q[10] ?? null, q[12] ?? null, q[13] ?? null, x.true_heading ?? null]; }) }); } } };
           walk('work/traces');
           out.sort((a, b) => a.gap - b.gap || b.n - a.n);
           console.log('A350 の到着', out.length); for (const x of out.slice(0, 25)) console.log(x.cs, x.ty, x.ap, '点', x.n, '最大の間', x.gap.toFixed(0), '曲がった角度', x.turn);
@@ -60,7 +61,7 @@ jobs:
           node pick.cjs
       - name: 手元の画面で見る用に、2時間分だけ残す
         run: |
-          for W in 400,200,150,100; do for h in 10 19; do mkdir -p "keep/$DAY/hours" "keep/$DAY/fine"; cp "out/$W/hours/$h.json" "keep/$DAY/hours/"; cp -r "out/$W/fine/$h" "keep/$DAY/fine/"; done; done
+          for W in 400,300,200,150; do for h in 10 19; do mkdir -p "keep/$DAY/hours" "keep/$DAY/fine"; cp "out/$W/hours/$h.json" "keep/$DAY/hours/"; cp -r "out/$W/fine/$h" "keep/$DAY/fine/"; done; done
           cp m-*.json keep/; du -sh keep out/*
       - uses: actions/upload-artifact@v4
         with:
