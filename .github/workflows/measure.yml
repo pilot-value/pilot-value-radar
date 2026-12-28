@@ -1,0 +1,69 @@
+# 測るだけ：1日分の元の記録から、間引きのずれと大きさを出す。公開中のデータには触らない（Pages へ出す手順も権限も無い）。
+name: measure
+
+on:
+  push:
+    branches: [fine-tracks]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NODE_OPTIONS: --max-old-space-size=10240
+      DAY: '2026-12-27'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node test-convert.mjs
+      - name: 落として traces だけ取り出す
+        run: |
+          mkdir -p dl work vrs
+          gh release download "v$(echo "$DAY" | tr - .)-planes-readsb-prod-0" -R "adsblol/globe_history_${DAY:0:4}" -p '*.tar.a*' -D dl
+          cat dl/*.tar.a* | tar -x -C work --wildcards './traces/*'
+          rm -rf dl
+          curl -sSfL --retry 3 https://github.com/vradarserver/standing-data/archive/refs/heads/main.tar.gz | tar -xz -C vrs --wildcards '*/routes/schema-01/*'
+      - name: 幅を2通りで測る
+        run: |
+          R=$(ls -d vrs/*/routes/schema-01)
+          for W in 400,200,150,100 250,150,100,75; do
+            echo "######## 粗い段の幅 $W"
+            /usr/bin/time -v node convert.mjs --traces work/traces --day "$DAY" --out "out/$W" --routes "$R" --coarse "$W" --measure "m-$W.json" 2> t.txt || { cat t.txt; exit 1; }
+            grep -E 'Elapsed|Maximum resident' t.txt
+          done
+      - name: 3D の見本に使う到着便（A350）を選ぶ
+        run: |
+          cat > pick.cjs <<'JS'
+          const fs = require('fs'), path = require('path'), zlib = require('zlib');
+          const AP = { LHR: [51.4706, -0.4619], SIN: [1.3502, 103.994], HKG: [22.3089, 113.9146], JFK: [40.6398, -73.7789], LAX: [33.9425, -118.4081], MUC: [48.3538, 11.7861], CDG: [49.0097, 2.5479], ATL: [33.6367, -84.4281], DOH: [25.2731, 51.6081] };
+          const OK = new Set(['SIA', 'QTR', 'CPA', 'DLH', 'BAW', 'VIR', 'AFR', 'DAL', 'FIN', 'IBE', 'THY', 'ETH']), out = [];
+          const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) { walk(f); continue; } if (!/^trace_full_/.test(e.name)) continue;
+            let b = fs.readFileSync(f); if (b[0] === 0x1f) b = zlib.gunzipSync(b); if (!b.includes('"t":"A359"') && !b.includes('"t":"A35K"')) continue;
+            const o = JSON.parse(b), T = o.trace; let cs = '';
+            for (let i = 1; i < T.length; i++) { const x = T[i][8]; if (x && x.flight && x.flight.trim()) cs = x.flight.trim();
+              if (T[i][3] !== 'ground' || T[i - 1][3] === 'ground' || !OK.has(cs.slice(0, 3))) continue;
+              const ap = Object.keys(AP).find((k) => Math.abs(AP[k][0] - T[i][1]) < 0.05 && Math.abs(AP[k][1] - T[i][2]) < 0.07); if (!ap) continue;
+              const t1 = T[i][0], w = T.filter((q) => q[0] >= t1 - 1500 && q[0] <= t1 + 240), gap = Math.max(...w.slice(1).map((q, k) => q[0] - w[k][0])), turn = w.reduce((s, q, k) => { if (!k || q[5] == null || w[k - 1][5] == null) return s; let d = Math.abs(q[5] - w[k - 1][5]); if (d > 180) d = 360 - d; return s + d; }, 0);
+              out.push({ cs, ty: o.t, ap, n: w.length, gap, turn: Math.round(turn), p: w.map((q) => { const x = q[8] || {}; return [+(o.timestamp + q[0]).toFixed(1), q[1], q[2], q[3], q[4], q[5], q[7], q[10] ?? null, q[12] ?? null, q[13] ?? null, x.true_heading ?? null]; }) }); } } };
+          walk('work/traces');
+          out.sort((a, b) => a.gap - b.gap || b.n - a.n);
+          console.log('A350 の到着', out.length); for (const x of out.slice(0, 25)) console.log(x.cs, x.ty, x.ap, '点', x.n, '最大の間', x.gap.toFixed(0), '曲がった角度', x.turn);
+          fs.mkdirSync('keep', { recursive: true }); fs.writeFileSync('keep/arrivals.json', JSON.stringify(out.slice(0, 25)));
+          JS
+          node pick.cjs
+      - name: 手元の画面で見る用に、2時間分だけ残す
+        run: |
+          for W in 400,200,150,100; do for h in 10 19; do mkdir -p "keep/$DAY/hours" "keep/$DAY/fine"; cp "out/$W/hours/$h.json" "keep/$DAY/hours/"; cp -r "out/$W/fine/$h" "keep/$DAY/fine/"; done; done
+          cp m-*.json keep/; du -sh keep out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keep
+          path: keep
+          retention-days: 7

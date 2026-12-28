@@ -92,7 +92,15 @@ function roundTrip(dep, gap, cs1, cs2, lateCs = 0) {
 const long = (hhmm) => A + 850 * (T(hhmm) - T('21:00')) / 3600 / KM_DEG;                 // 長い便（前の日 21:00 に ZQA を離陸・東へ 850km/h）
 const longNext = (hhmm) => A + 850 * (T(hhmm) + 86400 - T('21:00')) / 3600 / KM_DEG;     // 同じ便の、次の日の時刻での経度
 
+/* ⑨ 減速しながらまっすぐ降りる便：30,000ft・450kt から 25分で 0ft・140kt（10秒おき・速さと向きつき）。
+   形だけを見る間引き（2026-12-28 まで）は、まっすぐなので途中の点をほとんど捨て、再生の位置が何 km もずれた。
+   低い所で経度 −145（升目の境）をまたぐ */
+const DECEL = 1500, KMS = 1.852 / 3600, slowKm = (s) => (450 * s - (310 / DECEL) * s * s / 2) * KMS, slowKt = (s) => 450 - 310 * s / DECEL;
+const LON9 = -145 - (slowKm(DECEL) - 60) / KM_DEG;
+const slow9 = () => { const tr = []; for (let s = 0; s <= DECEL; s += 10) tr.push([T('6:00') + s + 0.4, 0, +(LON9 + slowKm(s + 0.4) / KM_DEG).toFixed(6), Math.round(30000 * (1 - s / DECEL)) || 'ground', +slowKt(s).toFixed(1), 90, 0, null, s % 40 === 0 ? { flight: 'ZZZ601  ' } : null]); return tr; };
+
 const today = {
+  a00009: slow9(),
   /* ① 行って帰る便・空白25分・帰りの便名は空白のあと4点目で初めて付く（空白のあとの最初の点には「新しい便」の印。前後とも高いので fresh にはならない） */
   a00001: roundTrip('10:00', 25, 'ZZZ101', 'ZZZ102'),
   /* ② 同じ形で空白90分（直す前は estimate.mjs がこの空白を大圏で埋め、行きの便に推定の点が付いた） */
@@ -208,6 +216,32 @@ console.log('\n▼3 日付をまたぐ便に、0時より前の跡が付く');
   ok('⑧ 前の日：ZQA に降りている（到着地は記録から・e の 2 は無い）・最後の点は 23:55', !!gy && gy.d === 'ZQA' && !(gy.e & 2) && gy.p[gy.p.length - 1][0] === T('23:55'), gy && `d=${gy.d} e=${gy.e}`);
   ok('⑧ その日：降りた便とはつながない（0:10 に始まり、0時より前の点が無い・出発地は空）', !!g && g.p[0][0] === T('0:10') && g.o === '', g && `最初の点 ${hms(g.p[0][0])} o=${g.o}`);
 }
+console.log('\n▼5 再生したときの位置が、元の記録から離れない');
+{
+  const f = one(now, 'ZZZ601'), true9 = (t) => LON9 + slowKm(t - T('6:00')) / KM_DEG;
+  let worst = 0, hi = 0;
+  if (f) for (let t = f.p[0][0]; t <= f.p[f.p.length - 1][0]; t += 5) {
+    let i = 0; while (i + 2 < f.p.length && f.p[i + 1][0] <= t) i++;
+    const a = f.p[i], b = f.p[i + 1], k = (t - a[0]) / (b[0] - a[0]);
+    worst = Math.max(worst, Math.abs((a[2] + (b[2] - a[2]) * k) / 1000 - true9(t)) * KM_DEG * 1000);
+    hi = Math.max(hi, Math.abs((a[3] + (b[3] - a[3]) * k) * 100 - 30000 * (1 - (t - T('6:00')) / DECEL)));
+  }
+  ok('⑨ 減速しながら降りる便：粗い段の位置のずれが 500m 以内・高度のずれが 300ft 以内', !!f && worst < 500 && hi < 300, `位置 ${Math.round(worst)}m・高度 ${Math.round(hi)}ft・点 ${f && f.p.length}`);
+  const dir = path.join(ROOT, 'out', DAY, 'fine', '06'), names = fs.existsSync(dir) ? fs.readdirSync(dir).map((n) => n.replace('.json', '')).sort() : [];
+  ok('⑨ 細かい段：低い所が2つの升目（経度 −145 の西と東）に分かれて出て、その名前が hours の fine に在る', names.length === 2 && JSON.stringify(now.hours[6].fine) === JSON.stringify(names), JSON.stringify([names, now.hours[6].fine]));
+  let far = 0, seen = 0, first = Infinity, last = 0;
+  if (names.length) {
+    const { between } = await import('./thin.mjs');
+    for (const n of names) for (const [id, v] of JSON.parse(fs.readFileSync(path.join(dir, n + '.json'), 'utf8')).f) {
+      if (!f || id !== f.id) continue;
+      const p = []; for (let i = 0; i < v.length; i += 6) p.push(v.slice(i, i + 6).map((x, c) => x + (i ? p[p.length - 1][c] : 0)));
+      const q = p.map((x) => [x[0], x[1] / 1e5, x[2] / 1e5, x[3] * 25, x[4], x[5]]);
+      first = Math.min(first, q[0][0]); last = Math.max(last, q[q.length - 1][0]);
+      for (let i = 0; i + 1 < q.length; i++) for (let t = q[i][0]; t <= q[i + 1][0]; t++) { far = Math.max(far, Math.abs(between(q[i], q[i + 1], t)[1] - true9(t)) * KM_DEG * 1000); seen++; }
+    }
+  }
+  ok('⑨ 細かい段：15,000ft より下のあいだ、位置のずれが 25m 以内・途中が抜けていない', seen >= last - first && last - first > 700 && far < 25, `ずれ ${Math.round(far)}m・${Math.round(last - first)}秒ぶん`);
+}
 console.log('\n▼4 書き出す形は今までと同じ');
 {
   const pt = (q) => Array.isArray(q) && (q.length === 4 || (q.length === 5 && q[4] === 1)) && q.every(Number.isInteger);
@@ -223,13 +257,13 @@ console.log('\n▼4 書き出す形は今までと同じ');
       }
     }
     for (const h of day.hours) {
-      if (Object.keys(h).join() !== 'v,day,h,f' || h.v !== 1) fail('hours の鍵');
+      if (Object.keys(h).join() !== 'v,day,h,f,fine' || h.v !== 1) fail('hours の鍵');
       for (const f of h.f) if (f.length !== 7 || !Number.isInteger(f[0]) || typeof f[1] !== 'string' || typeof f[2] !== 'string' || typeof f[3] !== 'string' || typeof f[4] !== 'string' || !f[5].every(pt) || !Number.isInteger(f[6])) fail('hours の1便 ' + f[1]);
     }
     if (Object.keys(day.index).join() !== 'v,day,day0,generated,flights,stitched,filledO,filledD,estimated,perHour,src,license') fail('index.json の鍵 ' + Object.keys(day.index).join());
   }
   ok('tracks（128の箱・[番号, 出発, 到着, 点, e]）・hours（24・[番号, 便名, 機種, 出発, 到着, 点, e]）・index.json の鍵・点は整数4つか、5つ目が 1', shape, why);
-  ok('機体の識別番号（作り物の a0000…）がどこにも書き出されていない', ![...now.boxes, ...now.hours, ...prev.boxes, ...prev.hours].some((x) => /a0000\d/.test(JSON.stringify(x))));
+  ok('機体の識別番号（作り物の a0000…）がどこにも書き出されていない', ![...now.boxes, ...now.hours, ...prev.boxes, ...prev.hours].some((x) => /a0000\d/.test(JSON.stringify(x))) && !/a0000\d/.test((fs.existsSync(path.join(ROOT, 'out', DAY, 'fine')) ? fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine')) : []).map((h) => fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine', h)).map((n) => fs.readFileSync(path.join(ROOT, 'out', DAY, 'fine', h, n), 'utf8')).join('')).join('')));
 }
 
 if (!KEEP) fs.rmSync(ROOT, { recursive: true, force: true });

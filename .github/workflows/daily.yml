@@ -104,6 +104,12 @@ jobs:
             curl -sSfL "$SITE/$P/index.json" -o "site/$P/index.json"
             { for h in $(seq -w 0 23); do echo "hours/$h.json"; done; for b in $(seq -w 0 127); do echo "tracks/$b.json"; done; } \
               | xargs -P 8 -I{} curl -sSfL --retry 3 "$SITE/$P/{}" -o "site/$P/{}"
+            # 細かい段（fine）は、在る升目の名前が hours の fine に書いてある（2026-12-29 より前の日には無い）
+            for h in $(seq -w 0 23); do mkdir -p "site/$P/fine/$h"; done
+            node -e '
+              const fs = require("fs"), dir = process.argv[1];
+              for (let h = 0; h < 24; h++) { const hh = String(h).padStart(2, "0"); for (const k of JSON.parse(fs.readFileSync(`${dir}/hours/${hh}.json`)).fine || []) console.log(`fine/${hh}/${k}.json`); }
+            ' "site/$P" | xargs -P 16 -I{} curl -sSfL --retry 3 "$SITE/$P/{}" -o "site/$P/{}"
             echo "前の日 $P を持ってきた"
           else
             echo "前の日 $P は出ていない（初回など）"

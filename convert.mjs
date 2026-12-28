@@ -7,11 +7,12 @@
      1) 展開した traces/（機体ごとの1日の跡・gzip の JSON）を1つずつ読む
      2) 便ごとに分け、便名の頭3文字（ICAO の会社記号）が PILOT VALUE の会社の表に在る便だけ残す
      3) 出発・到着の空港を「実際に飛び立った・降りた場所」から決める（地上か低い高度の点 → 20km 以内の空港）
-     4) 跡を間引く（形が変わらない範囲で・10分に1点は残す）
+     4) 跡を間引く（再生したときの位置と高度が、元の点から決めた幅に収まる範囲で・10分に1点は残す。thin.mjs）
      5) 受信の届かない所（海の上）を大圏で推定する（estimate.mjs。点の5つ目が 1 ＝ 推定。ページは「推定の位置」と書き、跡の線を引かない）
      6) 書き出す
           hours/HH.json   その UTC の時間（HH）に飛んでいた便と、その時間の前後15分の跡（地図を動かす用）
           tracks/BB.json  便名ごとの1日の跡の全部（押したときに読む用・便名から決まる128の箱）
+          fine/HH/升目.json  15,000ft より下の細かい跡（5度の升目ごと・空港まで寄ったときに読む用）。在る升目の名前は hours/HH.json の fine に書く
           index.json      日付・便の数・出どころ
    守ること
      ・機体の識別番号（hex）・登録記号は書き出さない。便名・機種・位置・高度・時刻だけ。
@@ -30,6 +31,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import vm from 'node:vm';
 import { estimate } from './estimate.mjs';
+import { dropSpikes, toSeconds, coarse, fine, COARSE } from './thin.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
 const TRACES = arg('--traces'), DAY = arg('--day'), OUT = arg('--out', 'out'), PREV = arg('--prev'), ROUTES = arg('--routes');
@@ -76,22 +78,6 @@ function airportNear(lat, lon, maxKm = 20) {
     }
   }
   return best ? best.iata : null;
-}
-
-/* ---- 間引き（ダグラス・ポーカー＋10分に1点） */
-function simplify(pts, eps = 0.015) {
-  if (pts.length <= 2) return pts;
-  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
-  const st = [[0, pts.length - 1]];
-  while (st.length) {
-    const [a, b] = st.pop(); let md = 0, mi = -1;
-    const [, ay, ax] = pts[a], [, by, bx] = pts[b], dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1e-9;
-    for (let i = a + 1; i < b; i++) { const d = Math.abs(dy * (pts[i][2] - ax) - dx * (pts[i][1] - ay)) / L; if (d > md) { md = d; mi = i; } }
-    if (md > eps) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
-  }
-  let last = pts[0][0];
-  for (let i = 1; i < pts.length; i++) { if (keep[i]) last = pts[i][0]; else if (pts[i][0] - last > 600) { keep[i] = 1; last = pts[i][0]; } }
-  return pts.filter((_, i) => keep[i]);
 }
 
 /* ---- 便名が変わった所で切るとき、どこで切るか（2026-12-21）
@@ -150,11 +136,17 @@ function legs(obj) {
     if (!cur.cs && cs) cur.cs = cs;
     if (heard && heard === cur.cs) cur.h = cur.pts.length;
     const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? p[3] : null);
-    cur.pts.push([t, lat, lon, alt]);
+    cur.pts.push([t, lat, lon, alt, typeof p[4] === 'number' ? p[4] : null, typeof p[5] === 'number' ? p[5] : null]);
   }
   close();
   return out;
 }
+
+/* 粗い段の幅（ふだんは thin.mjs の COARSE。--coarse 高い所のm,ft,低い所のm,ft は、幅を決めるために測るときだけ） */
+const WIDTH = arg('--coarse') ? (([hiM, hiFt, loM, loFt]) => ({ hiM, hiFt, loM, loFt }))(arg('--coarse').split(',').map(Number)) : COARSE;
+
+/* ---- ずれを測る（--measure <書き先>。measure.mjs。ふだんの作り直しでは動かない） */
+const measure = arg('--measure') ? (await import('./measure.mjs')).start(+arg('--every', 25)) : null;
 
 /* ---- 読む */
 const flights = [];
@@ -177,11 +169,15 @@ function walk(dir) {
       const f0 = pts[0], f1 = pts[pts.length - 1];
       const o = (f0[3] !== null && f0[3] < 5000) ? airportNear(f0[1], f0[2]) : null;
       const d = (f1[3] !== null && f1[3] < 5000) ? airportNear(f1[1], f1[2]) : null;
-      const sp = simplify(pts);
-      flights.push({
+      const base = toSeconds(dropSpikes(pts.map((q) => [q[0] - DAY0, q[1], q[2], q[3], q[4], q[5]])));
+      const f = {
         cs: L.cs, ty: typeof obj.t === 'string' ? obj.t.slice(0, 4) : '', o, d,
-        p: sp.map(([t, la, lo, al]) => [Math.round(t - DAY0), Math.round(la * 1000), Math.round(lo * 1000), al === null ? -1 : Math.round(al / 100)]),
-      });
+        p: coarse(base, WIDTH).map(([t, la, lo, al]) => [t, Math.round(la * 1000), Math.round(lo * 1000), al === null ? -1 : Math.round(al / 100)]),
+        /* 細かい段は1便で100点前後になる ＝ 小さい配列を何百万個も作らず、区間ごとに1本の数の列にする（6つで1点） */
+        fine: fine(base).map((r) => Int32Array.from(r.flatMap(([t, la, lo, al, gs, trk]) => [t, Math.round(la * 1e5), Math.round(lo * 1e5), al === null ? -1 : Math.round(al / 25), gs === null ? -1 : Math.round(gs), trk === null ? -1 : Math.round(trk) % 360]))),
+      };
+      if (measure) measure.add(pts.map((q) => [q[0] - DAY0, q[1], q[2], q[3]]), f);
+      flights.push(f);
       kept++;
     }
     if (files % 20000 === 0) console.log(`  ${files} 機 / 便 ${kept}`);
@@ -294,6 +290,29 @@ console.log('推定で埋めた 空白', est.gaps, '・聞こえなくなった�
 /* ---- 書き出し */
 fs.mkdirSync(path.join(OUT, 'hours'), { recursive: true });
 fs.mkdirSync(path.join(OUT, 'tracks'), { recursive: true });
+/* 細かい段：その時間に掛かる点を、5度の升目ごとに分ける。升目の境をまたぐ便は、となりの1点も両方に入れる（境目で途切れない）。
+   1便は [番号, [最初の点の6つ, 次の点との差の6つ, …]]。差で書くのは軽くするため（圧縮で約半分） */
+const TILE = 5, tileOf = (la, lo) => Math.floor((la / 1e5 + 90) / TILE) + '_' + Math.floor((((lo / 1e5 + 180) % 360 + 360) % 360) / TILE);
+let fineBytes = 0, fineFiles = 0, fineMax = 0;
+function writeFine(h) {
+  const a = h * 3600 - 60, b = (h + 1) * 3600 + 60, tiles = new Map();
+  for (const f of flights) for (const r of f.fine) {
+    const n = r.length / 6; if (r[0] > b || r[(n - 1) * 6] < a) continue;
+    let i0 = 0; while (i0 + 1 < n && r[(i0 + 1) * 6] < a) i0++;
+    let i1 = n - 1; while (i1 - 1 >= 0 && r[(i1 - 1) * 6] > b) i1--;
+    for (let i = i0; i <= i1;) {
+      const k = tileOf(r[i * 6 + 1], r[i * 6 + 2]);
+      let j = i; while (j < i1 && tileOf(r[(j + 1) * 6 + 1], r[(j + 1) * 6 + 2]) === k) j++;
+      const from = Math.max(i0, i - 1), to = Math.min(i1, j + 1), out = [];
+      for (let q = from; q <= to; q++) for (let c = 0; c < 6; c++) out.push(q === from ? r[q * 6 + c] : r[q * 6 + c] - r[(q - 1) * 6 + c]);
+      if (to > from) { if (!tiles.has(k)) tiles.set(k, []); tiles.get(k).push([f.id, out]); }
+      i = j + 1;
+    }
+  }
+  const dir = path.join(OUT, 'fine', String(h).padStart(2, '0')); fs.mkdirSync(dir, { recursive: true });
+  for (const [k, f] of tiles) { const s = JSON.stringify({ v: 1, day: DAY, h, f }); fineBytes += s.length; fineFiles++; fineMax = Math.max(fineMax, s.length); fs.writeFileSync(path.join(dir, k + '.json'), s); }
+  return [...tiles.keys()].sort();
+}
 const counts = [];
 for (let h = 0; h < 24; h++) {
   const a = h * 3600 - 900, b = (h + 1) * 3600 + 900, list = [];
@@ -304,7 +323,7 @@ for (let h = 0; h < 24; h++) {
     list.push([f.id, f.cs, f.ty, f.o || '', f.d || '', p.slice(i0, i1 + 1), f.e || 0]);
   }
   counts.push(list.length);
-  fs.writeFileSync(path.join(OUT, 'hours', String(h).padStart(2, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, h, f: list }));
+  fs.writeFileSync(path.join(OUT, 'hours', String(h).padStart(2, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, h, f: list, fine: writeFine(h) }));
 }
 const bucket = (cs) => { let x = 0; for (const c of cs) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 128; };
 const boxes = Array.from({ length: 128 }, () => ({}));
@@ -314,4 +333,6 @@ fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify({
   v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: flights.length, stitched, filledO, filledD, estimated: est, perHour: counts,
   src: 'adsb.lol globe_history (ODbL 1.0) https://github.com/adsblol', license: 'ODbL-1.0',
 }));
+console.log('細かい段', fineFiles, '枚・合計', (fineBytes / 1048576).toFixed(0) + 'MB・最大の1枚', (fineMax / 1024).toFixed(0) + 'KB（圧縮前）');
+if (measure) measure.write(arg('--measure'), OUT);
 console.log('書いた:', OUT, '便', kept, '・1時間ごと', counts.join(' '));
