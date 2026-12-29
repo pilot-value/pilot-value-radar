@@ -135,7 +135,7 @@ function legs(obj) {
     if (heard) cs = heard;
     if (!cur.cs && cs) cur.cs = cs;
     if (heard && heard === cur.cs) cur.h = cur.pts.length;
-    const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? p[3] : null);
+    const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? Math.max(0, p[3]) : null);   // 気圧の高い日は、降りる直前の高度が負になる ＝ 0 にそろえる（書き出しの −1 は「分からない」の印）
     cur.pts.push([t, lat, lon, alt, typeof p[4] === 'number' ? p[4] : null, typeof p[5] === 'number' ? p[5] : null]);
   }
   close();

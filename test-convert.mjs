@@ -226,7 +226,7 @@ console.log('\n▼5 再生したときの位置が、元の記録から離れな
     worst = Math.max(worst, Math.abs((a[2] + (b[2] - a[2]) * k) / 1000 - true9(t)) * KM_DEG * 1000);
     hi = Math.max(hi, Math.abs((a[3] + (b[3] - a[3]) * k) * 100 - 30000 * (1 - (t - T('6:00')) / DECEL)));
   }
-  ok('⑨ 減速しながら降りる便：粗い段の位置のずれが 500m 以内・高度のずれが 300ft 以内', !!f && worst < 500 && hi < 300, `位置 ${Math.round(worst)}m・高度 ${Math.round(hi)}ft・点 ${f && f.p.length}`);
+  ok('⑨ 減速しながら降りる便：粗い段の位置のずれが 650m 以内・高度のずれが 400ft 以内', !!f && worst < 650 && hi < 400, `位置 ${Math.round(worst)}m・高度 ${Math.round(hi)}ft・点 ${f && f.p.length}`);
   const dir = path.join(ROOT, 'out', DAY, 'fine', '06'), names = fs.existsSync(dir) ? fs.readdirSync(dir).map((n) => n.replace('.json', '')).sort() : [];
   ok('⑨ 細かい段：低い所が2つの升目（経度 −145 の西と東）に分かれて出て、その名前が hours の fine に在る', names.length === 2 && JSON.stringify(now.hours[6].fine) === JSON.stringify(names), JSON.stringify([names, now.hours[6].fine]));
   let far = 0, seen = 0, first = Infinity, last = 0;

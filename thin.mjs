@@ -15,7 +15,9 @@
  */
 const RAD = Math.PI / 180, M_DEG = 111195, KT = 1852 / 3600;
 export const LOW_FT = 10000;                                  // これより下を細かい段にも出す
-export const COARSE = { hiM: 400, hiFt: 200, loM: 150, loFt: 100 };   // 粗い段の幅（loM・loFt は LOW_FT より下）
+/* 粗い段の幅（loM・loFt は LOW_FT より下）。2026-12-27 の1日分で決めた：1時間のファイルが圧縮後 最大 2.4MB・2日分で約 720MB（Pages の上限は 1GB）。
+   ずれは 1万ft未満で ふつう 67m・10回に9回は 175m 以内（前の間引きは 1,095m・8,471m）。400/300/200/150 にすると 52m だが、いちばん重い時間が 2.6MB */
+export const COARSE = { hiM: 500, hiFt: 300, loM: 300, loFt: 200 };
 export const FINE = { m: 15, ft: 30 };                        // 細かい段の幅
 export const FINE_GAP = 60;                                   // 細かい段は、2点のあいだがこの秒数を超えたら使わない（粗い段に戻る）
 const KEEP_S = 600;                                           // 粗い段は10分に1点は残す（前からの決まり）
