@@ -19,7 +19,7 @@ and writes small JSON files that the page reads:
 
 Each flight keeps only its callsign, aircraft type, positions, altitude and times,
 plus the departure and arrival airports where it took off and landed.
-Aircraft hex codes and registrations are not included.
+The `tracks` files also carry the aircraft registration of each flight (sixth item). Aircraft hex codes are not included.
 
 A trace is cut into flights where the aircraft lands and takes off again, and where its callsign changes.
 When an aircraft turns around at an airport that receivers cannot hear, its trace goes quiet on the way down and comes back

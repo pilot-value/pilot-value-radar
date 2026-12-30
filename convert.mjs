@@ -15,7 +15,8 @@
           fine/HH/升目.json  10,000ft より下の細かい跡（5度の升目ごと・空港まで寄ったときに読む用）。在る升目の名前は hours/HH.json の fine に書く
           index.json      日付・便の数・出どころ
    守ること
-     ・機体の識別番号（hex）・登録記号は書き出さない。便名・機種・位置・高度・時刻だけ。
+     ・機体の識別番号（hex）は書き出さない。登録記号は tracks の各便の6つ目だけに入れる（2026-12-30 オーナー決定。3D の胴体に本物の番号を描く・特別塗装をその機体にだけ付ける）。
+       乗っている人とは結ばない。
      ・出どころ（adsb.lol・ODbL）を index.json と README に必ず書く。書き出した表も ODbL。
    使い方
      node convert.mjs --traces <traces のフォルダ> --day 2026-12-04 --codes <pay-radar-codes.txt> --airports <pv-airport-geo.js> --out <出力> [--prev <前の日の出力>]
@@ -171,7 +172,7 @@ function walk(dir) {
       const d = (f1[3] !== null && f1[3] < 5000) ? airportNear(f1[1], f1[2]) : null;
       const base = toSeconds(dropSpikes(pts.map((q) => [q[0] - DAY0, q[1], q[2], q[3], q[4], q[5]])));
       const f = {
-        cs: L.cs, ty: typeof obj.t === 'string' ? obj.t.slice(0, 4) : '', o, d,
+        cs: L.cs, ty: typeof obj.t === 'string' ? obj.t.slice(0, 4) : '', o, d, r: /^[A-Z0-9-]{3,10}$/.test(obj.r || '') ? obj.r : '',
         p: coarse(base, WIDTH).map(([t, la, lo, al]) => [t, Math.round(la * 1000), Math.round(lo * 1000), al === null ? -1 : Math.round(al / 100)]),
         /* 細かい段は1便で100点前後になる ＝ 小さい配列を何百万個も作らず、区間ごとに1本の数の列にする（6つで1点） */
         fine: fine(base).map((r) => Int32Array.from(r.flatMap(([t, la, lo, al, gs, trk]) => [t, Math.round(la * 1e5), Math.round(lo * 1e5), al === null ? -1 : Math.round(al / 25), gs === null ? -1 : Math.round(gs), trk === null ? -1 : Math.round(trk) % 360]))),
@@ -328,7 +329,7 @@ for (let h = 0; h < 24; h++) {
 }
 const bucket = (cs) => { let x = 0; for (const c of cs) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 128; };
 const boxes = Array.from({ length: 128 }, () => ({}));
-for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p, f.e || 0]); }
+for (const f of flights) { const b = boxes[bucket(f.cs)]; (b[f.cs] = b[f.cs] || []).push([f.id, f.o || '', f.d || '', f.p, f.e || 0, f.r || '']); }
 boxes.forEach((b, i) => fs.writeFileSync(path.join(OUT, 'tracks', String(i).padStart(3, '0') + '.json'), JSON.stringify({ v: 1, day: DAY, t: b })));
 fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify({
   v: 1, day: DAY, day0: DAY0, generated: new Date().toISOString(), flights: flights.length, stitched, filledO, filledD, estimated: est, perHour: counts,

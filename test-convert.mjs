@@ -142,7 +142,7 @@ const codes = put('in/codes.txt', 'ZZZ\n');
 const airports = put('in/airports.js', airportsJs);
 put('in/routes/Z/ZZZ-all.csv', routesCsv);
 for (const [dir, base, set] of [['in/traces-prev', P0, yesterday], ['in/traces', D0, today]]) {
-  for (const [hex, trace] of Object.entries(set)) put(`${dir}/${hex.slice(-2)}/trace_full_${hex}.json`, JSON.stringify({ icao: hex, timestamp: base, t: 'T100', trace }));
+  for (const [hex, trace] of Object.entries(set)) put(`${dir}/${hex.slice(-2)}/trace_full_${hex}.json`, JSON.stringify({ icao: hex, timestamp: base, r: 'N1' + hex.slice(-2).toUpperCase() + 'PV', t: 'T100', trace }));
 }
 let runs = 0; const logs = [];
 async function convert(args) {
@@ -258,7 +258,7 @@ console.log('\n▼4 書き出す形は今までと同じ');
     for (const b of day.boxes) {
       if (Object.keys(b).join() !== 'v,day,t' || b.v !== 1) fail('tracks の鍵');
       for (const [cs, ls] of Object.entries(b.t)) for (const L of ls) {
-        if (L.length !== 5 || !Number.isInteger(L[0]) || typeof L[1] !== 'string' || typeof L[2] !== 'string' || !Number.isInteger(L[4]) || !L[3].every(pt)) fail('tracks の1便 ' + cs);
+        if (L.length !== 6 || !/^(N1[0-9A-F]{2}PV)?$/.test(L[5]) || !Number.isInteger(L[0]) || typeof L[1] !== 'string' || typeof L[2] !== 'string' || !Number.isInteger(L[4]) || !L[3].every(pt)) fail('tracks の1便 ' + cs);
         if (L[3].some((q, i) => i && q[0] <= L[3][i - 1][0])) fail('点の時刻が前へ進んでいない ' + cs);
       }
     }
@@ -268,7 +268,8 @@ console.log('\n▼4 書き出す形は今までと同じ');
     }
     if (Object.keys(day.index).join() !== 'v,day,day0,generated,flights,stitched,filledO,filledD,estimated,perHour,src,license') fail('index.json の鍵 ' + Object.keys(day.index).join());
   }
-  ok('tracks（128の箱・[番号, 出発, 到着, 点, e]）・hours（24・[番号, 便名, 機種, 出発, 到着, 点, e]）・index.json の鍵・点は整数4つか、5つ目が 1', shape, why);
+  ok('tracks（128の箱・[番号, 出発, 到着, 点, e, 登録記号]）・hours（24・[番号, 便名, 機種, 出発, 到着, 点, e]）・index.json の鍵・点は整数4つか、5つ目が 1', shape, why);
+  ok('登録記号は tracks の6つ目だけ（hours・fine・index には出ない）', now.boxes.some((b) => Object.values(b.t).flat().some((L) => /^N1/.test(L[5]))) && !now.hours.some((x) => /N1[0-9A-F]{2}PV/.test(JSON.stringify(x))));
   ok('機体の識別番号（作り物の a0000…）がどこにも書き出されていない', ![...now.boxes, ...now.hours, ...prev.boxes, ...prev.hours].some((x) => /a0000\d/.test(JSON.stringify(x))) && !/a0000\d/.test((fs.existsSync(path.join(ROOT, 'out', DAY, 'fine')) ? fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine')) : []).map((h) => fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine', h)).map((n) => fs.readFileSync(path.join(ROOT, 'out', DAY, 'fine', h, n), 'utf8')).join('')).join('')));
 }
 
