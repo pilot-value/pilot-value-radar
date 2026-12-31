@@ -24,7 +24,7 @@
      --prev を渡すと、日付をまたいで飛んでいた便（UTC の0時より前に出発）を前の日の跡とつなぎ、出発地と跡の頭を入れる
      --routes に VRS standing-data（CC0）の routes/schema-01 のフォルダを渡すと、受信機の届かない所で出発・到着が聞こえなかった便を、
        便名の路線表で埋める。★跡が2つの空港を結ぶ大圏の近くを、その向きに飛んでいる便だけ（合わない・候補が2つ以上なら埋めない）。
-       埋めた側には印（e の 1＝出発・2＝到着）を付け、ページは「便名の登録から」と書く（記録と言わない）。
+       埋めた側には印（e の 1＝出発・2＝到着）を付け、ページは「便名の登録から」と書く（記録と言わない）。e の 4 は、非常事態の番号（7700）を出した便。
        記録の空港が路線表の空港から20km以内（同じ街の古い空港など）なら、路線表の空港にそろえる
    ═══════════════════════════════════════════════════════════════ */
 import fs from 'node:fs';
@@ -125,6 +125,8 @@ function legs(obj) {
     const low = (a) => a !== null && a !== undefined && a < 10000;
     const fresh = ((flags & 2) || (prev && t - prev[0] > 3 * 3600)) && (!prev || low(prev[3]) || low(altNow));
     if (fresh) cs = '';
+    /* 非常事態の番号（7700）を出した便：3D で、滑走路の脇に消防車を置くための印（e の 4）。1点だけの打ち間違いは数えない */
+    const sos = !!ac && typeof ac === 'object' && ac.squawk === '7700';
     const heard = ac && typeof ac === 'object' && typeof ac.flight === 'string' && ac.flight.trim() ? ac.flight.trim().toUpperCase() : '';
     /* ★便名が変わって切るときは、降りていられた空白まで戻り、空白の後ろの点を次の便へ移す（上の turnedAt）。
          h ＝ その便の便名が最後に聞こえた点の添字（fresh で切るときは今までどおり、点を移さない） */
@@ -134,6 +136,7 @@ function legs(obj) {
       close(); cur = { cs: '', h: -1, pts: tail };
     }
     if (heard) cs = heard;
+    if (sos) cur.sos = (cur.sos || 0) + 1;
     if (!cur.cs && cs) cur.cs = cs;
     if (heard && heard === cur.cs) cur.h = cur.pts.length;
     const alt = p[3] === 'ground' ? 0 : (typeof p[3] === 'number' ? Math.max(0, p[3]) : null);   // 気圧の高い日は、降りる直前の高度が負になる ＝ 0 にそろえる（書き出しの −1 は「分からない」の印）
@@ -177,6 +180,7 @@ function walk(dir) {
         /* 細かい段は1便で100点前後になる ＝ 小さい配列を何百万個も作らず、区間ごとに1本の数の列にする（6つで1点） */
         fine: fine(base).map((r) => Int32Array.from(r.flatMap(([t, la, lo, al, gs, trk]) => [t, Math.round(la * 1e5), Math.round(lo * 1e5), al === null ? -1 : Math.round(al / 25), gs === null ? -1 : Math.round(gs), trk === null ? -1 : Math.round(trk) % 360]))),
       };
+      if (L.sos >= 3) f.e = 4;
       if (measure) measure.add(pts.map((q) => [q[0] - DAY0, q[1], q[2], q[3]]), f);
       flights.push(f);
       kept++;

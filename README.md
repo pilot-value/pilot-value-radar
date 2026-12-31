@@ -15,11 +15,12 @@ and writes small JSON files that the page reads:
 | `<day>/hours/HH.json` | Flights in the air during UTC hour HH, with their positions from 3 minutes before to 3 minutes after, and the names of the `fine` tiles that exist for that hour |
 | `<day>/tracks/BBB.json` | The full track of each flight, grouped by callsign into 128 files |
 | `<day>/fine/HH/ROW_COL.json` | Closely spaced positions below 10,000 ft, in 5° tiles (`ROW` = floor((lat+90)/5), `COL` = floor((lon+180)/5)). One flight is `[id, [first point, then differences…]]`, six numbers a point: seconds, lat×1e5, lon×1e5, altitude/25, ground speed (kt), track (°); −1 = unknown |
+| `<day>/stands/IATA.json` | Aircraft that were parked at that airport: `[airline, type, lat×1e5, lon×1e5, heading (−1 = unknown), from, until, arrived as, left as, registration]`, times in seconds from 00:00 UTC (0 = parked since the day before, 86400 = did not leave that day). Latitude and longitude are 0 when the aircraft was at the airport but its ground position was not heard |
 | `latest.json` | The days currently published |
 
 Each flight keeps only its callsign, aircraft type, positions, altitude and times,
 plus the departure and arrival airports where it took off and landed.
-The `tracks` files also carry the aircraft registration of each flight (sixth item). Aircraft hex codes are not included.
+The `tracks` and `stands` files also carry the aircraft registration. Aircraft hex codes are not included.
 
 A trace is cut into flights where the aircraft lands and takes off again, and where its callsign changes.
 When an aircraft turns around at an airport that receivers cannot hear, its trace goes quiet on the way down and comes back

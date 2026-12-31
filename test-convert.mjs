@@ -273,6 +273,18 @@ console.log('\n▼4 書き出す形は今までと同じ');
   ok('機体の識別番号（作り物の a0000…）がどこにも書き出されていない', ![...now.boxes, ...now.hours, ...prev.boxes, ...prev.hours].some((x) => /a0000\d/.test(JSON.stringify(x))) && !/a0000\d/.test((fs.existsSync(path.join(ROOT, 'out', DAY, 'fine')) ? fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine')) : []).map((h) => fs.readdirSync(path.join(ROOT, 'out', DAY, 'fine', h)).map((n) => fs.readFileSync(path.join(ROOT, 'out', DAY, 'fine', h, n), 'utf8')).join('')).join('')));
 }
 
+console.log('\n▼6 止まっていた所（stands.mjs）');
+{
+  const { episodes, rest } = await import('./stands.mjs'), G = (t, la, lo, gs = 0, trk = 90) => [t, la, lo, 0, gs, trk], air = (t) => [t, 5147000, -45000, 200, 160, 270];
+  const A = { cs: 'BAW1', o: 'JFK', d: 'LHR', beg: 0, end: 4000, f: [air(3000), G(3600, 5147000, -45400, 20), G(3900, 5147100, -45800, 8), G(3960, 5147200, -46000, 0, 180), G(4000, 5147201, -46001, 0, 180)] };
+  const B = { cs: 'BAW2', o: 'LHR', d: 'JFK', beg: 9000, end: 30000, f: [G(9000, 5147202, -46000, 0, 181), G(9300, 5147203, -46001, 0, 181), G(9330, 5147300, -46100, 5, 181), air(10000)] };
+  const mid = episodes([A, B]).find((e) => e.b === 'BAW2');
+  ok('降りた便と次に出た便のあいだが、止まっていた時間になる（着いた便名・出た便名・場所・向き）', !!mid && mid.ap === 'LHR' && mid.a === 'BAW1' && mid.b === 'BAW2' && mid.t0 === 3960 && mid.t1 === 9300 && mid.hd === 181 && Math.abs(mid.at[0] - 5147202) < 3, JSON.stringify(mid));
+  ok('その日の最初の便が地上から始まれば、0時から止まっていた', episodes([B])[0]?.t0 === 0 && episodes([B])[0]?.t1 === 9300, JSON.stringify(episodes([B])[0]));
+  const C = { ...A, cs: 'BAW3', f: [air(3000), G(3600, 5147000, -45400, 90)] };
+  ok('滑走路で聞こえなくなった便は、走っていた点を「止まっていた場所」にしない（場所は 0 で出す）', rest(C.f, false).moving && episodes([C]).every((e) => e.at[0] === 0), JSON.stringify(episodes([C])));
+}
+
 if (!KEEP) fs.rmSync(ROOT, { recursive: true, force: true });
 if (bad && !VERBOSE) console.log('\n--- convert.mjs の出力\n' + logs.map((l) => '   | ' + l).join('\n'));
 console.log(bad ? `\n❌ ${bad} 項目が落ちた` : '\n✅ 全部通った');

@@ -129,6 +129,9 @@ jobs:
           [ -d "site/$P/tracks" ] && ARGS="$ARGS --prev site/$P"
           node convert.mjs --traces work/traces --day "$D" --out "site/$D" $ARGS
           rm -rf work
+          # どの機体が・どの空港の・どこに・いつまで止まっていたか（3D の駐機場）。前の日の分も作る（取ってきた前の日には入っていない）
+          node stands.mjs --out "site/$D"
+          [ -f "site/$P/index.json" ] && node stands.mjs --out "site/$P"
           node -e '
             const fs = require("fs");
             const days = fs.readdirSync("site").filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();
