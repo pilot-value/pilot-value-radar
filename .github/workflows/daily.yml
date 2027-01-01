@@ -105,6 +105,10 @@ jobs:
               const fs = require("fs"), dir = process.argv[1];
               for (let h = 0; h < 24; h++) { const hh = String(h).padStart(2, "0"); for (const k of JSON.parse(fs.readFileSync(`${dir}/hours/${hh}.json`)).fine || []) console.log(`fine/${hh}/${k}.json`); }
             ' "site/$P" | xargs -P 16 -I{} curl -sSfL --retry 3 "$SITE/$P/{}" -o "site/$P/{}"
+            # その時刻の雲（3D の地図・1時間1枚）。無い日もある（2026-12-31 より前には作っていない）
+            mkdir -p "site/$P/clouds"
+            for h in $(seq -w 0 23); do curl -sfL --retry 2 "$SITE/$P/clouds/$h.webp" -o "site/$P/clouds/$h.webp" || rm -f "site/$P/clouds/$h.webp"; done
+            rmdir "site/$P/clouds" 2>/dev/null || true
             echo "前の日 $P を持ってきた"
           else
             echo "前の日 $P は出ていない（初回など）"
@@ -116,6 +120,20 @@ jobs:
           curl -sSfL --retry 3 https://github.com/vradarserver/standing-data/archive/refs/heads/main.tar.gz \
             | tar -xz -C vrs --wildcards '*/routes/schema-01/*'
           ls -d vrs/*/routes/schema-01
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 世界の雲（NOAA の静止衛星の赤外線の合成・1時間ごと）。取れなくても、便のデータは止めない
+      - name: その時刻の雲
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          python -m pip -q install h5py numpy pillow
+          D="${{ needs.check.outputs.day }}"
+          python clouds.py --day "$D" --out "site/$D/clouds" --cache "$RUNNER_TEMP/ir" --jobs 3
+          rm -rf "$RUNNER_TEMP/ir"; du -sh "site/$D/clouds"
 
       - name: 小さな JSON に直す
         run: |
