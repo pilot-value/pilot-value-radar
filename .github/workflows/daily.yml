@@ -41,33 +41,28 @@ jobs:
       - name: 作る日があるか
         id: c
         run: |
-          DAY="$ASK"
-          [ -z "$DAY" ] && DAY=$(date -u -d yesterday +%F)
-          case "$DAY" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "日付の形が違う"; exit 1 ;; esac
-          REPO="adsblol/globe_history_${DAY:0:4}"
-          TAG="v$(echo "$DAY" | tr - .)-planes-readsb-prod-0"
-          {
-            echo "day=$DAY"
-            echo "prev=$(date -u -d "$DAY -1 day" +%F)"
-            echo "repo=$REPO"
-            echo "tag=$TAG"
-          } >> "$GITHUB_OUTPUT"
-          done_() { echo "$1"; echo "need=no" >> "$GITHUB_OUTPUT"; exit 0; }
-
-          # もう出している日は何もしない（日を指定して手で流したときは、作り直す）
-          if [ -z "$ASK" ] && curl -sSfL --retry 3 "$SITE/latest.json" | grep -q "\"$DAY\""; then
-            done_ "$DAY はもう出ている"
-          fi
+          case "$ASK" in ''|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "日付の形が違う"; exit 1 ;; esac
+          NEW=$(curl -sSfL --retry 3 "$SITE/latest.json" | grep -o '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' | sort -r | head -1 || true)
           # 元のファイルは分けて順に上がる（1つ目から出そろうまで約5分）。公開から15分たって、全部上がり終えたものだけ使う
           export OLD=$(date -u -d '15 minutes ago' +%FT%TZ)
-          READY=$(gh release view "$TAG" -R "$REPO" --json assets,publishedAt \
-            --jq '.publishedAt <= env.OLD and ([.assets[] | select(.name | contains(".tar.a"))] | length > 0 and all(.state == "uploaded"))' 2>/dev/null || true)
-          if [ "$READY" = true ]; then
-            echo "$DAY を作る"; echo "need=yes" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # 夜（UTC 20時台）になっても元が出ていない日と、手で指定した日が無いときだけ、失敗として知らせる
-          if [ -n "$ASK" ] || [ "$(date -u +%H)" = 20 ]; then echo "$DAY の元がまだ無い"; exit 1; fi
-          done_ "$DAY の元はまだ出そろっていない"
+          # ふつうは前の日。元の公開が1日以上遅れたときのために、3日前まで新しい順に見る（2026-12-31 の分が、年の変わり目に翌日になっても出なかった）
+          for DAY in ${ASK:-$(date -u -d yesterday +%F) $(date -u -d '2 days ago' +%F) $(date -u -d '3 days ago' +%F)}; do
+            # もう出している日より前は作らない（日を指定して手で流したときは、作り直す）
+            if [ -z "$ASK" ] && [ -n "$NEW" ] && [ ! "$DAY" \> "$NEW" ]; then echo "$DAY はもう出ている"; break; fi
+            REPO="adsblol/globe_history_${DAY:0:4}"
+            TAG="v$(echo "$DAY" | tr - .)-planes-readsb-prod-0"
+            READY=$(gh release view "$TAG" -R "$REPO" --json assets,publishedAt \
+              --jq '.publishedAt <= env.OLD and ([.assets[] | select(.name | contains(".tar.a"))] | length > 0 and all(.state == "uploaded"))' 2>/dev/null || true)
+            if [ "$READY" = true ]; then
+              { echo "day=$DAY"; echo "prev=$(date -u -d "$DAY -1 day" +%F)"; echo "repo=$REPO"; echo "tag=$TAG"; echo "need=yes"; } >> "$GITHUB_OUTPUT"
+              echo "$DAY を作る"; exit 0
+            fi
+            echo "$DAY の元はまだ出そろっていない"
+          done
+          echo "need=no" >> "$GITHUB_OUTPUT"
+          # 夜（UTC 20時台）になっても前の日の元が出ていない日と、手で指定した日が無いときだけ、失敗として知らせる
+          if [ -n "$ASK" ]; then exit 1; fi
+          if [ "$(date -u +%H)" = 20 ] && [ "$NEW" != "$(date -u -d yesterday +%F)" ]; then echo "前の日の元がまだ無い"; exit 1; fi
 
   build:
     needs: check
