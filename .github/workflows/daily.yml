@@ -145,6 +145,8 @@ jobs:
           # どの機体が・どの空港の・どこに・いつまで止まっていたか（3D の駐機場）。前の日の分も作る（取ってきた前の日には入っていない）
           node stands.mjs --out "site/$D"
           [ -f "site/$P/index.json" ] && node stands.mjs --out "site/$P"
+          # 区間ごとに、便が実際に通った道（いまの便が、受信機の届かない所を飛ぶときの手本）。作れなくても、便のデータは出す
+          node paths.mjs --site site || echo "::warning::paths.json を作れなかった"
           node -e '
             const fs = require("fs");
             const days = fs.readdirSync("site").filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();

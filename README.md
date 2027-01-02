@@ -17,6 +17,7 @@ and writes small JSON files that the page reads:
 | `<day>/fine/HH/ROW_COL.json` | Closely spaced positions below 10,000 ft, in 5° tiles (`ROW` = floor((lat+90)/5), `COL` = floor((lon+180)/5)). One flight is `[id, [first point, then differences…]]`, six numbers a point: seconds, lat×1e5, lon×1e5, altitude/25, ground speed (kt), track (°); −1 = unknown |
 | `<day>/stands/IATA.json` | Aircraft that were parked at that airport: `[airline, type, lat×1e5, lon×1e5, heading (−1 = unknown), from, until, arrived as, left as, registration]`, times in seconds from 00:00 UTC (0 = parked since the day before, 86400 = did not leave that day). Latitude and longitude are 0 when the aircraft was at the airport but its ground position was not heard |
 | `<day>/clouds/HH.webp` | The world's clouds at HH:00 UTC, a Web Mercator square: red = amount, green = cloud-top height (0–16 km). Made by `clouds.py` from NOAA [GMGSI](https://registry.opendata.aws/noaa-gmgsi/) infrared composites (public domain, about 8 km) |
+| `paths.json` | The routes that flights between two airports actually flew, from the days currently published: `p` is `{ "SINLHR": [[lat×10, lon×10, lat×10, lon×10, …], …] }`, up to four per pair, airports at least 700 km apart, received positions only. Made by `paths.mjs`. The page uses them to move a live flight that has left receiver coverage |
 | `latest.json` | The days currently published |
 
 Each flight keeps only its callsign, aircraft type, positions, altitude and times,
@@ -55,6 +56,7 @@ the files are deployed straight to GitHub Pages.
 
 - `node test-convert.mjs` runs `convert.mjs` on a small made-up set of traces (no network, no real flights) and checks
   how flights are cut and how they are joined across midnight.
+- `node test-paths.mjs` checks how `paths.mjs` picks and thins the routes.
 - `node count-splits.mjs` reads one or two of the published `hours` files and counts flights that are cut in mid-air
   and flights joined across midnight, to compare a day before and after it is rebuilt.
 
