@@ -147,6 +147,8 @@ jobs:
           [ -f "site/$P/index.json" ] && node stands.mjs --out "site/$P"
           # 区間ごとに、便が実際に通った道（いまの便が、受信機の届かない所を飛ぶときの手本）。作れなくても、便のデータは出す
           node paths.mjs --site site || echo "::warning::paths.json を作れなかった"
+          # 上空の風（NOAA の数値予報・48時間先まで）。海の上を飛ぶ便の、速さと道の計算に使う。作れなければ、いま出ている物を出し続ける（古くなれば、読む側が使わない）
+          node wind.mjs --site site || { echo "::warning::wind.bin を作れなかった"; curl -sSfL --retry 3 "$SITE/wind.bin" -o site/wind.bin || rm -f site/wind.bin; }
           node -e '
             const fs = require("fs");
             const days = fs.readdirSync("site").filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();
